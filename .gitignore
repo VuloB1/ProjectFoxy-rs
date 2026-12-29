@@ -1,0 +1,15 @@
+/target
+/reference
+/vcpkg_installed
+/datos
+/*.obj
+crates/foxy-core/native/*.dll
+crates/foxy-core/native/*.lib
+crates/foxy-core/native/*.exp
+crates/foxy-core/native/*.obj
+crates/foxy-core/native/*.pdb
+*.user
+.vs/
+.vscode/
+*.log
+dist/

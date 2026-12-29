@@ -1,0 +1,30 @@
+#include <winver.h>
+
+// GPUI loads the window icon from resource 1.
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     FOXY_VER_NUM
+PRODUCTVERSION  FOXY_VER_NUM
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Vulito\0"
+            VALUE "FileDescription",  "Foxy Viewer RS\0"
+            VALUE "FileVersion",      "FOXY_VER_STR\0"
+            VALUE "InternalName",     "ProjectFoxy\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Enrique Ignacio Fuentes Nu\361ez (Vulito). GPL-3.0-or-later.\0"
+            VALUE "OriginalFilename", "ProjectFoxy.exe\0"
+            VALUE "ProductName",      "Foxy Viewer RS\0"
+            VALUE "ProductVersion",   "FOXY_VER_STR\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

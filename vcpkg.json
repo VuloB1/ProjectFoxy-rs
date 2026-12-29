@@ -1,0 +1,21 @@
+{
+  "name": "projectfoxy-rs",
+  "version": "0.1.0",
+  "builtin-baseline": "10541e317a660f4165ba4ac2851ab54a8d4577b1",
+  "dependencies": [
+    {
+      "name": "libvips",
+      "features": ["jpeg", "png", "tiff", "webp"]
+    },
+    "libraw",
+    {
+      "name": "libheif",
+      "default-features": false,
+      "features": ["aom"]
+    },
+    {
+      "name": "exiv2",
+      "features": ["png", "xmp"]
+    }
+  ]
+}
