@@ -93,6 +93,12 @@ fn sample(src: &Pixels, x: f64, y: f64) -> [f64; 4] {
     out
 }
 
+pub fn guide_fraction(n: u32, g1: f64, g2: f64, scale: f64, smooth: f64, keep: bool, guide: f64) -> f64 {
+    let map = build_axis(n as usize, g1, g2, scale, smooth, keep);
+    let i = ((guide.clamp(0.0, 1.0) * n as f64).floor() as usize).min(n.saturating_sub(1) as usize);
+    if map.total <= 1e-6 { guide } else { map.cum[i] / map.total }
+}
+
 pub fn stretch(src: &Pixels, values: &[f64]) -> Pixels {
     let v = |i: usize, d: f64| values.get(i).copied().unwrap_or(d);
     let (g1x, g2x, g1y, g2y, sx, sy, smooth, keep) = if values.len() >= 8 {

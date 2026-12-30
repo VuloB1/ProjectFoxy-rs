@@ -28,6 +28,7 @@ use foxy_core::meta::ImageMetadata;
 use foxy_core::settings::{cache_dir, AppSettings};
 use foxy_core::thumbs::ThumbnailCache;
 use foxy_core::write::{can_save_extension, save_image, save_image_with_metadata};
+use gpui::AnimationExt;
 use gpui::{
     canvas, div, img, point, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -183,6 +184,7 @@ struct Viewer {
     /// Opened hidden: GPUI places the window the first time it is activated.
     unplaced: bool,
     zoom_ticking: bool,
+    zoom_tick_at: Option<Instant>,
     hover_pixel: Option<(u32, u32, [u8; 4])>,
     show_context: bool,
     context_at: Point<GpuiPixels>,
@@ -213,7 +215,10 @@ struct Viewer {
     anim_ticking: bool,
     batch: batch::Batch,
     combo_open: Option<&'static str>,
+    combo_dismiss: Option<&'static str>,
     resize_keep: bool,
+    resize_scrub: Option<(bool, f32, u32)>,
+    auto_on: [bool; 3],
     slider_drag: Option<SliderDrag>,
     slider_track: Arc<Cell<(f32, f32)>>,
     effect_handle: bool,
@@ -353,6 +358,7 @@ impl Viewer {
             allow_close: false,
             unplaced: false,
             zoom_ticking: false,
+            zoom_tick_at: None,
             hover_pixel: None,
             show_context: false,
             context_at: Point::default(),
@@ -383,7 +389,10 @@ impl Viewer {
             anim_ticking: false,
             batch: Default::default(),
             combo_open: None,
+            combo_dismiss: None,
             resize_keep: true,
+            resize_scrub: None,
+            auto_on: [false; 3],
             slider_drag: None,
             slider_track: Arc::new(Cell::new((0.0, 256.0))),
             effect_handle: false,
@@ -989,9 +998,9 @@ impl Viewer {
         match self.mode {
             Mode::Read => self.reader_dock_width(),
             Mode::Compare => compare::Compare::dock_width(),
-            Mode::Edit if self.tool_open() => 3.0 * 34.0 + 2.0 * 4.0,
-            Mode::Edit => 7.0 * 34.0 + 6.0 * 4.0,
-            Mode::View => 9.0 * 34.0 + 8.0 * 4.0,
+            Mode::Edit if self.tool_open() => 3.0 * ui::DOCK_BTN + 2.0 * 4.0,
+            Mode::Edit => 7.0 * ui::DOCK_BTN + 6.0 * 4.0,
+            Mode::View => 9.0 * ui::DOCK_BTN + 8.0 * 4.0,
             _ => 0.0,
         }
     }
@@ -1014,12 +1023,11 @@ impl Viewer {
             "s" if event.keystroke.modifiers.control && self.mode == Mode::Edit && (self.stack.can_undo() || self.dirty()) => self.save_current(cx),
             "z" if event.keystroke.modifiers.control && self.mode == Mode::Edit => self.step_history(event.keystroke.modifiers.shift),
             "y" if event.keystroke.modifiers.control && self.mode == Mode::Edit => self.step_history(true),
-            key @ ("=" | "+" | "-") if event.keystroke.modifiers.control => self.zoom_center(if key == "-" { 0.8 } else { 1.25 }, cx),
+            key @ ("=" | "+" | "-") if event.keystroke.modifiers.control => self.zoom_center(if key == "-" { 1.0 / 1.12 } else { 1.12 }, cx),
             "0" if event.keystroke.modifiers.control => self.fit_view(),
             "1" if event.keystroke.modifiers.control => self.toggle_actual_size(),
             "r" if self.mode == Mode::View => {
-                self.view_rotation = (self.view_rotation + 90) % 360;
-                self.refresh_preview();
+                self.turn_view(90);
             }
             "i" => self.show_info = !self.show_info,
             "e" => self.toggle_mode(Mode::Edit, cx),
@@ -1357,6 +1365,7 @@ impl Viewer {
     }
 
     fn end_drags(&mut self, cx: &mut Context<Self>) {
+        self.resize_scrub = None;
         let sliding = self.slider_drag.take().is_some();
         if std::mem::take(&mut self.strip_drag) {
             self.settings.set("view/stripThumbSize", self.strip_thumb);
@@ -1473,6 +1482,11 @@ impl Render for Viewer {
                     this.drag_curve(event.position);
                     cx.notify();
                 }
+                if let Some((by_width, start, base)) = this.resize_scrub {
+                    let next = (base as f32 + (f32::from(event.position.x) - start) * 2.0).round().clamp(1.0, 20000.0) as f64;
+                    this.set_size(by_width, next);
+                    cx.notify();
+                }
                 let moved = match this.mode {
                     Mode::Gif => this.drag_gif(event.position, cx),
                     Mode::Collage => this.drag_collage(event.position),
@@ -1487,6 +1501,7 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drags(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drags(cx)))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, _, _, cx| this.end_drags(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.combo_dismiss = None))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.handle_text_key(event, cx) {
                     cx.notify();
@@ -1496,7 +1511,11 @@ impl Render for Viewer {
                 let ctrl = event.keystroke.modifiers.control;
                 if this.dialog_open() {
                     if key == "escape" {
-                        this.escape();
+                        if this.combo_open.take().is_some() {
+                            this.combo_dismiss = None;
+                        } else {
+                            this.escape();
+                        }
                         cx.notify();
                     }
                     return;
@@ -1542,10 +1561,10 @@ impl Render for Viewer {
             .child(self.status_bar(cx, &zoom_label))
             .children(self.update_banner(cx))
             .when(self.show_info, |el| el.child(self.info_dialog(cx)))
-            .when(self.show_context, |el| el.child(self.context_menu(cx)))
-            .when(self.show_settings, |el| el.child(self.settings_dialog(cx)))
+            .when(self.show_context, |el| el.child(div().absolute().inset_0().child(self.context_menu(cx)).with_animation("menu-in", gpui::Animation::new(Duration::from_millis(140)), |menu, t| menu.opacity(t))))
+            .when(self.show_settings, |el| el.child(div().absolute().inset_0().child(self.settings_dialog(cx)).with_animation("settings-in", gpui::Animation::new(Duration::from_millis(160)), |menu, t| menu.opacity(t))))
             .when(self.batch_kind.is_some(), |el| el.child(self.batch_dialog(cx)))
-            .when(self.show_more, |el| el.child(self.more_dialog(cx)))
+            .when(self.show_more, |el| el.child(div().absolute().inset_0().child(self.more_dialog(cx)).with_animation("more-in", gpui::Animation::new(Duration::from_millis(140)), |menu, t| menu.opacity(t))))
             .when(self.unsaved.is_some(), |el| el.child(self.unsaved_dialog(cx)))
             .when(self.show_overwrite, |el| el.child(self.overwrite_dialog(cx)))
             .when(self.show_delete, |el| el.child(self.delete_dialog(cx)))
@@ -1763,10 +1782,12 @@ impl Viewer {
                 if dy == 0.0 {
                     return;
                 }
-                let factor = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                let factor = if dy > 0.0 { 1.05 } else { 1.0 / 1.05 };
                 this.zoom_at(factor, f32::from(event.position.x), f32::from(event.position.y));
                 this.tick_smooth_zoom(cx);
-                cx.notify();
+                if !this.smooth_zoom {
+                    cx.notify();
+                }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.show_context = false;
@@ -1846,9 +1867,11 @@ impl Viewer {
                     let grab = this.image_rect().and_then(|(x, y, w, h, _, _)| {
                         let (mx, my) = ui::xy(event.position);
                         let (nx, ny) = ((mx - x) / w, (my - y) / h);
-                        this.hit_crop_handle(nx, ny).map(|_| (nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)))
+                        let (ix, iy) = this.view_to_image(nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0));
+                        this.hit_crop_handle(ix, iy).map(|_| (nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)))
                     });
-                    if let Some((nx, ny)) = grab.or_else(|| this.norm_on_image(event.position)) {
+                    if let Some((vx, vy)) = grab.or_else(|| this.norm_on_image(event.position)) {
+                        let (nx, ny) = this.view_to_image(vx, vy);
                         if let Some(handle) = this.hit_crop_handle(nx, ny) {
                             this.crop_handle = Some(handle);
                             this.crop_drag = None;
@@ -1887,6 +1910,7 @@ impl Viewer {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let before = this.hover_pixel;
                 this.sample_hover(event.position);
                 if this.effect_handle {
                     this.drag_effect_handle(event.position);
@@ -1908,7 +1932,8 @@ impl Viewer {
                 if this.crop_handle.is_some() || this.crop_drag.is_some() {
                     if let Some((x, y, w, h, _, _)) = this.image_rect() {
                         let (mx, my) = ui::xy(event.position);
-                        this.drag_crop((mx - x) / w, (my - y) / h);
+                        let (nx, ny) = this.view_to_image((mx - x) / w, (my - y) / h);
+                        this.drag_crop(nx, ny);
                     }
                     cx.notify();
                     return;
@@ -1926,7 +1951,7 @@ impl Viewer {
                     }
                     this.drag_from = Some(event.position);
                     cx.notify();
-                } else {
+                } else if this.hover_pixel != before {
                     cx.notify();
                 }
             }))
@@ -1966,10 +1991,11 @@ impl Viewer {
                     frame = frame.child(self.pixel_grid_overlay(iw, ih));
                 }
                 if self.cropping() {
-                    let cx0 = self.crop.0 * dw;
-                    let cy0 = self.crop.1 * dh;
-                    let cw = self.crop.2 * dw;
-                    let ch = self.crop.3 * dh;
+                    let crop = self.crop_in_view();
+                    let cx0 = crop.0 * dw;
+                    let cy0 = crop.1 * dh;
+                    let cw = crop.2 * dw;
+                    let ch = crop.3 * dh;
                     let shade = gpui::rgba(0x00000099);
                     frame = frame
                         .child(ui::at(0.0, 0.0, dw, cy0).bg(shade))
@@ -1984,27 +2010,33 @@ impl Viewer {
                             .w(px(cw))
                             .h(px(ch))
                             .border_2()
-                            .border_color(rgb(theme.accent)),
+                            .border_color(rgb(0xffffff)),
                     );
-                    for (hx, hy) in [
-                        (cx0, cy0),
-                        (cx0 + cw * 0.5, cy0),
-                        (cx0 + cw, cy0),
-                        (cx0 + cw, cy0 + ch * 0.5),
-                        (cx0 + cw, cy0 + ch),
-                        (cx0 + cw * 0.5, cy0 + ch),
-                        (cx0, cy0 + ch),
-                        (cx0, cy0 + ch * 0.5),
-                    ] {
+                    let small = cw.min(ch);
+                    let dot = (small / 2.5).clamp(10.0, 16.0);
+                    for (hx, hy) in [(cx0, cy0), (cx0 + cw, cy0), (cx0 + cw, cy0 + ch), (cx0, cy0 + ch)] {
                         frame = frame.child(
                             div()
                                 .absolute()
-                                .left(px(hx - 5.0))
-                                .top(px(hy - 5.0))
-                                .w(px(10.0))
-                                .h(px(10.0))
-                                .bg(rgb(theme.accent)),
+                                .left(px(hx - dot * 0.5))
+                                .top(px(hy - dot * 0.5))
+                                .w(px(dot))
+                                .h(px(dot))
+                                .rounded(px(dot * 0.5))
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(gpui::rgba(0x00000055)),
                         );
+                    }
+                    if cw >= 56.0 {
+                        for hy in [cy0, cy0 + ch] {
+                            frame = frame.child(div().absolute().left(px(cx0 + cw * 0.5 - 16.0)).top(px(hy - 5.0)).w(px(32.0)).h(px(10.0)).rounded(px(3.0)).bg(rgb(0xffffff)));
+                        }
+                    }
+                    if ch >= 56.0 {
+                        for hx in [cx0, cx0 + cw] {
+                            frame = frame.child(div().absolute().left(px(hx - 5.0)).top(px(cy0 + ch * 0.5 - 16.0)).w(px(10.0)).h(px(32.0)).rounded(px(3.0)).bg(rgb(0xffffff)));
+                        }
                     }
                 }
                 if self.tool_open() && self.straighten != 0.0 {
@@ -2018,7 +2050,7 @@ impl Viewer {
                 }
                 if self.mode == Mode::Edit && self.edit_tab == 4 && self.effect_id == "stretch" {
                     for (i, value) in self.effect_values.iter().take(4).enumerate() {
-                        let g = (*value as f32 / 100.0).clamp(0.0, 1.0);
+                        let g = self.stretch_guide_view(i, *value) ;
                         frame = frame.child(
                             div()
                                 .absolute()
@@ -2191,6 +2223,37 @@ impl Viewer {
                         .child(icon(if open { "prev" } else { "next" }, 14.0, theme.text)),
                 ),
         )
+    }
+
+    fn turn_view(&mut self, delta: i32) {
+        let step = ((delta % 360) + 360) % 360;
+        let mut left = step;
+        while left > 0 {
+            let (x, y, w, h) = self.crop;
+            self.crop = (1.0 - y - h, x, h, w);
+            left -= 90;
+        }
+        self.view_rotation = (self.view_rotation + step) % 360;
+        self.refresh_preview();
+    }
+
+    fn view_to_image(&self, nx: f32, ny: f32) -> (f32, f32) {
+        match self.view_rotation {
+            90 => (ny, 1.0 - nx),
+            180 => (1.0 - nx, 1.0 - ny),
+            270 => (1.0 - ny, nx),
+            _ => (nx, ny),
+        }
+    }
+
+    fn crop_in_view(&self) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.crop;
+        match self.view_rotation {
+            90 => (1.0 - y - h, x, h, w),
+            180 => (1.0 - x - w, 1.0 - y - h, w, h),
+            270 => (y, 1.0 - x - w, h, w),
+            _ => self.crop,
+        }
     }
 
     fn inside_crop(&self, nx: f32, ny: f32) -> bool {
@@ -2408,6 +2471,27 @@ impl Viewer {
         self.preview_effect();
     }
 
+    fn stretch_guide_view(&self, i: usize, value: f64) -> f32 {
+        let v = |n: usize, d: f64| self.effect_values.get(n).copied().unwrap_or(d);
+        let (w, h) = self.real_size();
+        let frac = if i < 2 {
+            foxy_core::stretch::guide_fraction(w.max(1), v(0, 35.0) / 100.0, v(1, 65.0) / 100.0, v(4, 150.0) / 100.0, v(6, 0.0) / 100.0, v(7, 0.0) >= 0.5, value / 100.0)
+        } else {
+            foxy_core::stretch::guide_fraction(h.max(1), v(2, 35.0) / 100.0, v(3, 65.0) / 100.0, v(5, 100.0) / 100.0, v(6, 0.0) / 100.0, v(7, 0.0) >= 0.5, value / 100.0)
+        };
+        frac.clamp(0.0, 1.0) as f32
+    }
+
+    fn stretch_guide_source(&self, i: usize, view: f32) -> f32 {
+        let mut lo = 0.0f32;
+        let mut hi = 1.0f32;
+        for _ in 0..12 {
+            let mid = (lo + hi) * 0.5;
+            if self.stretch_guide_view(i, mid as f64 * 100.0) < view { lo = mid; } else { hi = mid; }
+        }
+        (lo + hi) * 0.5
+    }
+
     fn hit_stretch_guide(&self, pos: Point<GpuiPixels>) -> Option<usize> {
         if self.effect_id != "stretch" {
             return None;
@@ -2416,7 +2500,7 @@ impl Viewer {
         let mut best = None;
         let mut best_d = 0.02;
         for (i, value) in self.effect_values.iter().take(4).enumerate() {
-            let g = (*value as f32 / 100.0).clamp(0.0, 1.0);
+            let g = self.stretch_guide_view(i, *value);
             let d = if i < 2 { (nx - g).abs() } else { (ny - g).abs() };
             if d < best_d {
                 best_d = d;
@@ -2435,7 +2519,8 @@ impl Viewer {
             }
         }
         if i < self.effect_values.len() {
-            self.effect_values[i] = (if i < 2 { nx } else { ny } * 100.0) as f64;
+            let view = if i < 2 { nx } else { ny };
+            self.effect_values[i] = (self.stretch_guide_source(i, view) * 100.0) as f64;
         }
         self.preview_effect();
     }
@@ -2588,7 +2673,7 @@ impl Viewer {
         let (iw, ih) = (iw.max(1), ih.max(1));
         let mut scale = if self.fit {
             let ratio = (cw / iw as f32).min(ch / ih as f32);
-            if self.pixel_mode && self.pixel_integer { ratio } else { ratio.min(1.0) }
+            ratio
         } else {
             self.zoom
         };
@@ -2697,11 +2782,16 @@ impl Viewer {
         let Some((target, mx, my)) = self.zoom_glide else { return };
         let old = self.zoom.max(0.01);
         let rect = self.image_rect();
-        if (target - old).abs() < 0.002 {
+        let now = Instant::now();
+        let dt = self.zoom_tick_at.map(|at| now.duration_since(at).as_secs_f32()).unwrap_or(1.0 / 60.0).clamp(0.001, 0.05);
+        self.zoom_tick_at = Some(now);
+        let next = smooth_zoom_step(old, target, dt);
+        if (next - target).abs() / target.max(0.01) < 0.003 {
             self.zoom = target;
             self.zoom_glide = None;
+            self.zoom_tick_at = None;
         } else {
-            self.zoom = old + (target - old) * 0.28;
+            self.zoom = next;
         }
         if let Some((ix, iy, dw, dh, _, _)) = rect {
             let (cx0, cy0, cw, ch) = self.canvas_box();
@@ -2778,11 +2868,11 @@ impl Viewer {
                 .child(self.dock_icon(cx, "open", "Abrir", |this, cx| { this.pick_open(cx); cx.notify(); }))
                 .child(self.dock_icon(cx, "prev", "Anterior", |this, cx| { this.go(-1, cx); cx.notify(); }))
                 .child(self.dock_icon(cx, "next", "Siguiente", |this, cx| { this.go(1, cx); cx.notify(); }))
-                .child(self.dock_icon(cx, "zoom-out", "Alejar", |this, cx| this.zoom_center(0.8, cx)))
+                .child(self.dock_icon(cx, "zoom-out", "Alejar", |this, cx| this.zoom_center(1.0 / 1.12, cx)))
                 .child(self.dock_icon(cx, "fit", "Ajustar", |this, _| this.fit_view()))
-                .child(self.dock_icon(cx, "zoom-in", "Acercar", |this, cx| this.zoom_center(1.25, cx)))
-                .child(self.dock_icon(cx, "rotate-left", "Girar izq.", |this, cx| { this.view_rotation = (this.view_rotation + 270) % 360; this.refresh_preview(); cx.notify(); }))
-                .child(self.dock_icon(cx, "rotate-right", "Girar der.", |this, cx| { this.view_rotation = (this.view_rotation + 90) % 360; this.refresh_preview(); cx.notify(); }))
+                .child(self.dock_icon(cx, "zoom-in", "Acercar", |this, cx| this.zoom_center(1.12, cx)))
+                .child(self.dock_icon(cx, "rotate-left", "Girar izq.", |this, cx| { this.turn_view(270); cx.notify(); }))
+                .child(self.dock_icon(cx, "rotate-right", "Girar der.", |this, cx| { this.turn_view(90); cx.notify(); }))
                 .child(self.dock_icon(cx, "text", "Reconocer texto", |this, cx| this.toggle_ocr(cx)));
         }
         let mut right = if self.mode == Mode::Read {
@@ -2944,7 +3034,7 @@ impl Viewer {
         let lit = (name == "text" && self.ocr_on) || (name == "info" && self.show_info) || (name == "sharpen" && self.reader_sharpen > 0);
         div()
             .id(SharedString::from(format!("dock-{label}")))
-            .w(px(34.0))
+            .w(px(ui::DOCK_BTN))
             .h(px(30.0))
             .flex()
             .items_center()
@@ -2966,7 +3056,7 @@ impl Viewer {
         let color = if self.compare_hold { theme.accent } else { theme.text };
         div()
             .id(SharedString::from(format!("dock-{label}")))
-            .w(px(34.0))
+            .w(px(ui::DOCK_BTN))
             .h(px(30.0))
             .flex()
             .items_center()
@@ -3506,7 +3596,12 @@ fn caption_btn(name: &'static str, theme: Theme, area: WindowControlArea) -> imp
         .cursor_pointer()
         .window_control_area(area)
         .hover(|s| s.bg(rgb(if name == "close" { 0xe81123 } else { theme.surface_elevated })))
-        .child(icon(name, 12.0, theme.text))
+        .child(icon(if name == "close" { "cap-close" } else { name }, 24.0, theme.text))
+}
+
+fn smooth_zoom_step(cur: f32, target: f32, dt: f32) -> f32 {
+    let k = 1.0 - (-dt / 0.06).exp();
+    cur * (target / cur.max(0.01)).powf(k)
 }
 
 fn main() {
@@ -3585,6 +3680,18 @@ fn main() {
 }
 
 /// Keeps a picture that fits centred and stops a larger one at its edges.
+#[cfg(test)]
+mod tests {
+    use super::smooth_zoom_step;
+
+    #[test]
+    fn smooth_zoom_moves_toward_the_target() {
+        let next = smooth_zoom_step(1.0, 1.1, 1.0 / 60.0);
+        assert!(next > 1.0 && next < 1.1);
+        assert!((smooth_zoom_step(1.1, 1.1, 1.0 / 60.0) - 1.1).abs() < 0.0001);
+    }
+}
+
 fn clamp_pan(pan: f32, size: f32, view: f32) -> f32 {
     let slack = ((size - view) * 0.5).max(0.0);
     pan.clamp(-slack, slack)

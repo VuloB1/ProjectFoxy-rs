@@ -1,5 +1,7 @@
 use super::*;
-use gpui::{AnyElement, AnyView, Div, ElementId, Stateful};
+use gpui::{anchored, deferred, Anchor, AnchoredPositionMode, AnyElement, AnyView, Div, ElementId, Stateful};
+
+pub const DOCK_BTN: f32 = 42.0;
 
 pub type Track = Arc<Cell<(f32, f32)>>;
 pub type Setter = Arc<dyn Fn(&mut Viewer, f64)>;
@@ -269,32 +271,51 @@ impl Viewer {
             .child(self.bare_slider(cx, id, value, min, max, false, set))
     }
 
-    /// A list that unfolds in place.
     pub fn combo(&self, cx: &mut Context<Self>, id: &'static str, options: &[&str], current: usize, pick: impl Fn(&mut Viewer, usize) + Clone + 'static) -> Div {
         let theme = self.theme;
         let open = self.combo_open == Some(id);
-        let mut col = div().id(id).flex().flex_col().flex_none().gap_1().child(
-            div()
-                .id("head")
-                .flex()
-                .justify_between()
-                .px_2()
-                .py_1()
-                .text_sm()
-                .rounded(px(theme.radius / 2.0))
-                .bg(rgb(theme.surface_elevated))
-                .border_1()
-                .border_color(rgb(if open { theme.accent } else { theme.border }))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.combo_open = if open { None } else { Some(id) };
-                    cx.notify();
-                }))
-                .child(div().truncate().child(self.t(options.get(current).copied().unwrap_or(""))))
-                .child(div().text_color(rgb(theme.text_secondary)).child(if open { "▴" } else { "▾" })),
-        );
+        let head = div()
+            .id("head")
+            .w_full()
+            .flex()
+            .justify_between()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded(px(theme.radius / 2.0))
+            .bg(rgb(theme.surface_elevated))
+            .border_1()
+            .border_color(rgb(if open { theme.accent } else { theme.border }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.combo_dismiss == Some(id) {
+                    this.combo_dismiss = None;
+                    return;
+                }
+                this.combo_open = if this.combo_open == Some(id) { None } else { Some(id) };
+                cx.notify();
+            }))
+            .child(div().truncate().child(self.t(options.get(current).copied().unwrap_or(""))))
+            .child(div().text_color(rgb(theme.text_secondary)).child("▾"));
+        let mut wrap = div().id(id).relative().flex_none().w_full().child(head);
         if open {
-            let mut list = div().id("list").max_h(px(240.0)).overflow_y_scroll().rounded(px(theme.radius / 2.0)).border_1().border_color(rgb(theme.border)).bg(rgb(theme.background));
+            let mut list = div()
+                .id("list")
+                .w_full()
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                .rounded(px(theme.radius.max(1.0) / 2.0))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.surface_elevated))
+                .occlude()
+                .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                    if this.combo_open == Some(id) {
+                        this.combo_open = None;
+                        this.combo_dismiss = Some(id);
+                        cx.notify();
+                    }
+                }));
             for (i, name) in options.iter().enumerate() {
                 let pick = pick.clone();
                 list = list.child(
@@ -304,19 +325,31 @@ impl Viewer {
                         .py(px(3.0))
                         .text_sm()
                         .cursor_pointer()
-                        .when(i == current, |el| el.text_color(rgb(theme.accent)))
-                        .hover(|s| s.bg(rgb(theme.surface_elevated)))
+                        .when(i == current, |el| el.bg(dialogs::tint(theme.accent, 0x40)))
+                        .hover(|s| s.bg(dialogs::tint(theme.accent, 0x40)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.combo_open = None;
+                            this.combo_dismiss = None;
                             pick(this, i);
                             cx.notify();
                         }))
                         .child(self.t(name)),
                 );
             }
-            col = col.child(list);
+            wrap = wrap.child(
+                div().absolute().left_0().top_full().w_full().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopLeft)
+                            .position_mode(AnchoredPositionMode::Local)
+                            .snap_to_window()
+                            .child(list),
+                    )
+                    .with_priority(2),
+                ),
+            );
         }
-        div().flex_none().child(col)
+        div().flex_none().w_full().child(wrap)
     }
 
     /// A colour well that unfolds swatches and hue / saturation / brightness sliders.

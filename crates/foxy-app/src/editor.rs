@@ -127,8 +127,9 @@ impl Viewer {
             return;
         };
         let long = doc.pixels.width.max(doc.pixels.height).max(1) as f32;
-        let plain = self.compare_hold || !self.stack.can_undo();
-        let (pixels, scale) = if doc.is_animated() && !self.stack.can_undo() {
+        let proxy = doc.display_proxy.clone().unwrap_or_else(|| doc.pixels.clone());
+        let plain = !self.stack.can_undo();
+        let (mut pixels, scale) = if doc.is_animated() && !self.stack.can_undo() {
             (doc.animation_frames.get(self.anim_frame).unwrap_or(&doc.pixels).clone(), 1.0)
         } else if plain {
             let p = doc.display_proxy.as_ref().unwrap_or(&doc.pixels);
@@ -138,6 +139,15 @@ impl Viewer {
             let (look, amount, adjust) = self.stack.live();
             (render_live(&base, &look, amount, &adjust), (1.0 / k) as f32)
         };
+        if self.compare_hold && self.stack.can_undo() {
+            let mut prev = self.stack.clone();
+            prev.undo();
+            let k = proxy.width.max(proxy.height).max(1) as f64 / long as f64;
+            let baked = if prev.has_structural() { prev.bake_scaled(&proxy, k) } else { proxy.clone() };
+            let (look, amount, adjust) = prev.live();
+            let before = render_live(&baked, &look, amount, &adjust);
+            pixels = foxy_core::resample::resize(&before, pixels.width, pixels.height, false);
+        }
         let pixels = match self.view_rotation {
             90 => pixels.rotate90_cw(),
             180 => pixels.apply_orientation(3),
@@ -656,7 +666,14 @@ impl Viewer {
                 turns = turns.child(
                     self.tool(cx, glyph, glyph, label, false, move |this, _| {
                         this.stack.push(op.clone());
-                        this.crop = FULL;
+                        let (x, y, w, h) = this.crop;
+                        this.crop = match op {
+                            Operation::Rotate { degrees } if degrees == 90.0 => (1.0 - y - h, x, h, w),
+                            Operation::Rotate { degrees } if degrees == 270.0 => (y, 1.0 - x - w, h, w),
+                            Operation::Flip { horizontal: true, .. } => (1.0 - x - w, y, w, h),
+                            Operation::Flip { vertical: true, .. } => (x, 1.0 - y - h, w, h),
+                            _ => this.crop,
+                        };
                         this.preview_effect();
                     })
                     .flex_1()
@@ -680,7 +697,7 @@ impl Viewer {
         div().child(tabs).child(scroller("crop-body").child(col))
     }
 
-    fn set_size(&mut self, by_width: bool, v: f64) {
+    pub fn set_size(&mut self, by_width: bool, v: f64) {
         let (ow, oh) = (self.editor.resize_from.0.max(1) as f64, self.editor.resize_from.1.max(1) as f64);
         let fit = |v: f64| v.round().clamp(1.0, 20000.0) as u32;
         if by_width {
@@ -710,10 +727,44 @@ impl Viewer {
         let mut col = column()
             .child(line("Tamaño original (px)", div().text_sm().child(format!("{ow} x {oh}")).into_any_element()))
             .child(line("Tamaño resultante (px)", div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} x {}", self.resize_w, self.resize_h)).into_any_element()));
-        for (id, label, v) in [("resize-w", "Ancho", self.resize_w), ("resize-h", "Alto", self.resize_h)] {
+        let mut sizes = div().flex().items_center().gap_2();
+        let mut fields = div().flex().flex_col().gap_2().flex_1();
+        for (id, label, v, by_width) in [("resize-w", "Ancho", self.resize_w, true), ("resize-h", "Alto", self.resize_h, false)] {
             let text = if self.text_edit == Some(id) { self.editor.size_text.clone() } else { v.to_string() };
-            col = col.child(div().flex().items_center().gap_2().child(self.caption(label).w(px(50.0))).child(self.text_field(cx, id, &text, &v.to_string()).w(px(120.0))));
+            fields = fields.child(
+                div().flex().items_center().gap_2().child(self.caption(label).w(px(50.0))).child(
+                    self.text_field(cx, id, &text, &v.to_string()).w(px(120.0)).cursor_ew_resize().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.resize_scrub = Some((by_width, f32::from(event.position.x), if by_width { this.resize_w } else { this.resize_h }));
+                        cx.notify();
+                    })),
+                ),
+            );
         }
+        let theme = self.theme;
+        sizes = sizes.child(fields).child(
+            div()
+                .id("r-keep")
+                .w(px(32.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(theme.radius / 2.0))
+                .bg(rgb(if self.resize_keep { theme.accent } else { theme.surface_elevated }))
+                .border_1()
+                .border_color(rgb(if self.resize_keep { theme.accent } else { theme.border }))
+                .cursor_pointer()
+                .tooltip(tip(theme, self.t("Mantener proporción")))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.resize_keep = !this.resize_keep;
+                    if this.resize_keep {
+                        this.set_size(true, this.resize_w as f64);
+                    }
+                    cx.notify();
+                }))
+                .child(icon(if self.resize_keep { "link" } else { "link-off" }, 18.0, if self.resize_keep { theme.accent_text } else { theme.text })),
+        );
+        col = col.child(sizes);
         let pct = self.resize_w as f64 / ow.max(1) as f64 * 100.0;
         let top = if self.sharp_edit() { 800.0 } else { 120.0 };
         col = col
@@ -727,11 +778,7 @@ impl Viewer {
                     }
                 })
                 .when(!self.resize_keep, |el| el.opacity(0.5)),
-            )
-            .child(self.check(cx, "r-keep", "Mantener proporción", self.resize_keep, |this, _| {
-                this.resize_keep = !this.resize_keep;
-                this.set_size(true, this.resize_w as f64);
-            }));
+            );
         if self.sharp_edit() {
             col = col.child(self.note(self.t("Modo pixel: se redimensiona sin suavizar (vecino más cercano), así los píxeles no se mezclan.")));
         }
@@ -775,9 +822,10 @@ impl Viewer {
             ("Contraste", "Estira el brillo al rango completo", AutoKind::Contrast),
         ] {
             auto = auto.child(
-                self.button(cx, ("auto", kind as usize), label, false, move |this, _| {
+                self.button(cx, ("auto", kind as usize), label, self.auto_on[kind as usize], move |this, _| {
                     if let Some((base, _)) = this.work_base() {
                         this.adjust = auto_adjusted(this.adjust.clone(), &base, kind);
+                        this.auto_on[kind as usize] = true;
                         this.push_live();
                     }
                 })

@@ -51,6 +51,43 @@ pub fn tint(color: u32, alpha: u8) -> gpui::Rgba {
     gpui::rgba((color << 8) | alpha as u32)
 }
 
+fn about_glow(accent: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let radius = (w * 0.5).max(1.0);
+            let step = 3.0;
+            let mut y = 0.0;
+            while y < h {
+                let mut x = 0.0;
+                while x < w {
+                    let dx = x + step * 0.5 - w * 0.5;
+                    let dy = y + step * 0.5 - 52.0;
+                    let t = ((dx * dx + dy * dy).sqrt() / radius).min(1.0);
+                    let alpha = if t < 0.5 { 0.34 + (0.12 - 0.34) * (t / 0.5) } else { 0.12 * (1.0 - (t - 0.5) / 0.5) };
+                    let a = (alpha * 255.0).round() as u8;
+                    if a > 2 {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(point(px(ox + x), px(oy + y)), size(px(step.min(w - x)), px(step.min(h - y)))),
+                            tint(accent, a),
+                        ));
+                    }
+                    x += step;
+                }
+                y += step;
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 fn short(v: f64) -> String {
     let s = format!("{v:.1}");
     s.strip_suffix(".0").map(String::from).unwrap_or(s)
@@ -735,11 +772,21 @@ impl Viewer {
         let badge = |name: &str, side: f32| {
             div().flex_none().size(px(side)).rounded_full().bg(tint(theme.accent, 0x30)).text_color(rgb(theme.accent)).font_weight(FontWeight::SEMIBOLD).flex().items_center().justify_center().child(name[..1].to_string())
         };
-        let hero = self
-            .card("")
+        let hero = div()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .flex_none()
             .items_center()
             .gap_2()
-            .py_5()
+            .px(px(18.0))
+            .py(px(16.0))
+            .rounded(px(if theme.radius == 0.0 { 0.0 } else { 12.0 }))
+            .bg(rgb(theme.surface))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .child(about_glow(theme.accent))
             .child(img(app_icon()).size(px(72.0)))
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Foxy Viewer"))
             .child(pill(self.t("Versión %1").replace("%1", VERSION)).bg(tint(theme.accent, 0x30)).text_color(rgb(theme.accent)))
@@ -852,7 +899,10 @@ impl Viewer {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drags(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.combo_dismiss = None;
+                this.end_drags(cx);
+            }))
             .child(
                 div()
                     .w(px((self.view_w - 40.0).min(860.0)))

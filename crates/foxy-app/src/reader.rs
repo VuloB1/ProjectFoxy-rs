@@ -431,7 +431,7 @@ impl Viewer {
 
     pub fn reader_dock_width(&self) -> f32 {
         let n = if self.book_dual { 7.0 } else { 6.0 };
-        n * 34.0 + SLIDER_W + 1.0 + (n + 1.0) * 4.0
+        n * ui::DOCK_BTN + SLIDER_W + 1.0 + (n + 1.0) * 4.0
     }
 
     pub fn reader_dock(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -443,13 +443,13 @@ impl Viewer {
             _ => ("fit", "Ajustar a la pantalla (1, 2, 3)"),
         };
         let mut out = vec![
-            self.tool(cx, "rd-left", "prev", "Hacia la izquierda", false, |this, _| this.turn_left(true)).into_any_element(),
+            self.tool(cx, "rd-left", "prev", "Hacia la izquierda", false, |this, _| this.turn_left(true)).w(px(ui::DOCK_BTN)).into_any_element(),
             div()
                 .w(px(SLIDER_W))
                 .flex_none()
                 .child(self.bare_slider(cx, "rd-page", first as f64, 0.0, total.saturating_sub(1).max(1) as f64, self.book_rtl, |this, v| this.go_to_page(v.round() as usize)))
                 .into_any_element(),
-            self.tool(cx, "rd-right", "next", "Hacia la derecha", false, |this, _| this.turn_left(false)).into_any_element(),
+            self.tool(cx, "rd-right", "next", "Hacia la derecha", false, |this, _| this.turn_left(false)).w(px(ui::DOCK_BTN)).into_any_element(),
             self.dock_sep(),
             self.tool(
                 cx,
@@ -459,14 +459,15 @@ impl Viewer {
                 false,
                 |this, _| this.reader_change(|v| v.book_rtl = !v.book_rtl),
             )
+            .w(px(ui::DOCK_BTN))
             .into_any_element(),
-            self.tool(cx, "rd-dual", "multi", "Página doble (D)", self.book_dual, |this, _| this.reader_change(|v| v.book_dual = !v.book_dual)).into_any_element(),
+            self.tool(cx, "rd-dual", "multi", "Página doble (D)", self.book_dual, |this, _| this.reader_change(|v| v.book_dual = !v.book_dual)).w(px(ui::DOCK_BTN)).into_any_element(),
         ];
         if self.book_dual {
-            out.push(self.tool(cx, "rd-cover", "page", "La portada va sola (C)", self.book_cover, |this, _| this.reader_change(|v| v.book_cover = !v.book_cover)).into_any_element());
+            out.push(self.tool(cx, "rd-cover", "page", "La portada va sola (C)", self.book_cover, |this, _| this.reader_change(|v| v.book_cover = !v.book_cover)).w(px(ui::DOCK_BTN)).into_any_element());
         }
-        out.push(self.tool(cx, "rd-fit", fit_icon, fit_tip, false, |this, _| this.set_reader_fit((this.reader_fit + 1) % 3)).into_any_element());
-        out.push(self.tool(cx, "rd-close", "close", "Cerrar el lector (Esc)", false, |this, _| this.leave_reader()).into_any_element());
+        out.push(self.tool(cx, "rd-fit", fit_icon, fit_tip, false, |this, _| this.set_reader_fit((this.reader_fit + 1) % 3)).w(px(ui::DOCK_BTN)).into_any_element());
+        out.push(self.tool(cx, "rd-close", "close", "Cerrar el lector (Esc)", false, |this, _| this.leave_reader()).w(px(ui::DOCK_BTN)).into_any_element());
         out
     }
 }

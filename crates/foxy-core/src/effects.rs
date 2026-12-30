@@ -143,10 +143,11 @@ pub fn all_effects() -> Vec<EffectSpec> {
         EffectSpec { id: "sketch", name: "Lápiz", group: "style", params: vec![p("Trazo", 0.0, 100.0, 30.0), p("Color", 0.0, 100.0, 0.0)] },
         EffectSpec { id: "halftone", name: "Punteado", group: "style", params: vec![p("Tamaño", 0.0, 100.0, 35.0), p("Ángulo", -90.0, 90.0, 45.0), p("Color", 0.0, 1.0, 0.0)] },
         EffectSpec { id: "pixelate", name: "Mosaico", group: "style", params: vec![p("Tamaño", 0.0, 100.0, 40.0)] },
+        EffectSpec { id: "pixelize", name: "Pixelizar", group: "style", params: vec![p("Tamaño", 0.0, 100.0, 40.0)] },
         EffectSpec { id: "crystallize", name: "Cristalizar", group: "style", params: vec![p("Tamaño", 0.0, 100.0, 40.0)] },
         EffectSpec { id: "negative", name: "Negativo", group: "style", params: vec![] },
         EffectSpec { id: "fisheye", name: "Ojo de pez", group: "distort", params: vec![p("Cantidad", -100.0, 100.0, 40.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
-        EffectSpec { id: "swirl", name: "Remolino", group: "distort", params: vec![p("Ángulo", -720.0, 720.0, 180.0), p("Radio", 10.0, 100.0, 70.0)] },
+        EffectSpec { id: "swirl", name: "Remolino", group: "distort", params: vec![p("Ángulo", -720.0, 720.0, 180.0), p("Radio", 10.0, 100.0, 70.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
         EffectSpec { id: "wave", name: "Onda", group: "distort", params: vec![p("Amplitud", 0.0, 100.0, 40.0), p("Longitud", 5.0, 100.0, 30.0), p("Dirección", 0.0, 90.0, 0.0)] },
         EffectSpec { id: "frosted", name: "Vidrio", group: "distort", params: vec![p("Cantidad", 0.0, 100.0, 55.0)] },
         EffectSpec { id: "vignette", name: "Viñeta", group: "finish", params: vec![p("Cantidad", -100.0, 100.0, 50.0), p("Tamaño", 0.0, 100.0, 50.0), p("Suavidad", 0.0, 100.0, 50.0), p("Redondez", -100.0, 100.0, 0.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
@@ -169,7 +170,7 @@ pub fn all_effects() -> Vec<EffectSpec> {
         EffectSpec { id: "beams", name: "Rayos de luz", group: "light", params: vec![p("Origen X", 0.0, 100.0, 18.0), p("Origen Y", 0.0, 100.0, 4.0), p("Brillo", 0.0, 100.0, 65.0), p("Dirección", -180.0, 180.0, 52.0), p("Abertura", 5.0, 180.0, 70.0), p("Cantidad de rayos", 1.0, 30.0, 9.0), p("Longitud", 0.0, 100.0, 70.0), p("Suavidad", 0.0, 100.0, 55.0), p("Color", 0.0, 16777215.0, 16774344.0), p("Variación", 0.0, 100.0, 60.0), p("Semilla", 1.0, 99.0, 6.0), p("Fusión", 0.0, 21.0, 6.0)] },
         EffectSpec { id: "dust", name: "Polvo y partículas", group: "light", params: vec![p("Cantidad", 0.0, 100.0, 50.0), p("Tamaño", 0.0, 100.0, 35.0), p("Brillo", 0.0, 100.0, 70.0), p("Color", 0.0, 16777215.0, 16774364.0), p("Variación", 0.0, 100.0, 60.0), p("Desenfoque", 0.0, 100.0, 40.0), p("Semilla", 1.0, 99.0, 9.0), p("Fusión", 0.0, 21.0, 6.0)] },
         EffectSpec { id: "sparkles", name: "Destellos", group: "light", params: vec![p("Cantidad", 1.0, 100.0, 22.0), p("Tamaño", 0.0, 100.0, 45.0), p("Puntas", 0.0, 2.0, 0.0), p("Brillo", 0.0, 100.0, 80.0), p("Color", 0.0, 16777215.0, 16775406.0), p("Giro", -90.0, 90.0, 0.0), p("Colocación", 0.0, 1.0, 1.0), p("Semilla", 1.0, 99.0, 2.0), p("Fusión", 0.0, 21.0, 6.0)] },
-        EffectSpec { id: "glow", name: "Resplandor", group: "light", params: vec![p("Umbral", 0.0, 100.0, 55.0), p("Radio", 0.0, 100.0, 45.0), p("Intensidad", 0.0, 100.0, 80.0), p("Color", 0.0, 16777215.0, 16774364.0), p("Fusión", 0.0, 21.0, 6.0)] },
+        EffectSpec { id: "glow", name: "Resplandor", group: "light", params: vec![p("Umbral", 0.0, 100.0, 55.0), p("Radio", 0.0, 100.0, 45.0), p("Intensidad", 0.0, 100.0, 80.0), p("Color", 0.0, 16777215.0, 16774364.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0), p("Fusión", 0.0, 21.0, 6.0)] },
         EffectSpec { id: "spotlight", name: "Foco de luz", group: "light", params: vec![p("Posición X", 0.0, 100.0, 50.0), p("Posición Y", 0.0, 100.0, 42.0), p("Radio", 0.0, 100.0, 45.0), p("Luz", -100.0, 100.0, 35.0), p("Suavidad", 0.0, 100.0, 55.0), p("Oscurecer fuera", 0.0, 100.0, 45.0), p("Color", 0.0, 16777215.0, 16774354.0)] },
         EffectSpec { id: "stretch", name: "Estirar", group: "distort", params: vec![p("Guía izquierda", 0.0, 100.0, 35.0), p("Guía derecha", 0.0, 100.0, 65.0), p("Guía superior", 0.0, 100.0, 35.0), p("Guía inferior", 0.0, 100.0, 65.0), p("Horizontal", 10.0, 300.0, 150.0), p("Vertical", 10.0, 300.0, 100.0), p("Transición", 0.0, 100.0, 0.0), p("Mantener el tamaño", 0.0, 1.0, 0.0)] },
         EffectSpec { id: "perspective", name: "Perspectiva", group: "distort", params: vec![p("Vertical", -100.0, 100.0, 35.0), p("Horizontal", -100.0, 100.0, 0.0), p("Recortar bordes", 0.0, 1.0, 0.0), p("Fondo", 0.0, 1.0, 0.0), when(p("Color de fondo", 0.0, 16777215.0, 16777215.0), 3, &[1])] },
@@ -321,26 +322,27 @@ pub fn apply_effect_text(source: &Pixels, id: &str, values: &[f64], mix: f64, te
     let out = match id {
         "blur" => box_blur(source, ((v(0, 60.0) / 100.0) * 0.02 * long).max(0.8) as i32),
         "motion" => motion(source, v(0, 50.0), v(1, 0.0), long),
-        "pixelate" => pixelate(source, v(0, 40.0), long),
+        "pixelate" => crate::fx_match::mosaic(source, v(0, 40.0), long),
+        "pixelize" => crate::fx_match::pixelize(source, v(0, 40.0), long),
         "posterize" => posterize(source, v(0, 4.0) as i32),
         "threshold" => threshold(source, v(0, 128.0)),
         "negative" => negative(source),
-        "vignette" => vignette(source, v(0, 50.0) / 100.0, v(1, 50.0) / 100.0, v(2, 50.0) / 100.0, v(3, 0.0) / 100.0, v(4, 0.0), v(5, 0.0)),
+        "vignette" => crate::fx_match::vignette(source, v(0, 50.0) / 100.0, v(1, 50.0) / 100.0, v(2, 50.0) / 100.0, v(3, 0.0) / 100.0, v(4, 0.0), v(5, 0.0)),
         "bw" => channel_bw(source, values),
         "document" => {
             if values.len() >= 2 {
-                document(source, v(0, 0.0), v(1, 50.0) / 100.0, v(2, 50.0) / 100.0, v(3, 100.0) / 100.0, v(4, 0.0) >= 0.5)
+                crate::fx_match::document(source, v(0, 0.0), v(1, 50.0) / 100.0, v(2, 50.0) / 100.0, v(3, 100.0) / 100.0, v(4, 0.0) >= 0.5)
             } else {
-                document(source, 0.0, v(0, 50.0) / 100.0, 0.5, 1.0, false)
+                crate::fx_match::document(source, 0.0, v(0, 50.0) / 100.0, 0.5, 1.0, false)
             }
         }
         "frame" => crate::frame::apply_frame(source, values),
         "lens" => crate::lens::apply_values(source, values),
         "glow" => {
             if values.len() >= 3 {
-                glow(source, v(0, 55.0) / 100.0, v(1, 45.0) / 100.0, v(2, 80.0) / 100.0, v(3, 16774364.0))
+                crate::fx_match::glow(source, v(0, 55.0) / 100.0, v(1, 45.0) / 100.0, v(2, 80.0) / 100.0, v(3, 16774364.0), v(4, 0.0), v(5, 0.0))
             } else {
-                glow(source, 0.55, 0.45, v(0, 80.0) / 100.0, 16774364.0)
+                crate::fx_match::glow(source, 0.55, 0.45, v(0, 80.0) / 100.0, 16774364.0, 0.0, 0.0)
             }
         }
         "spotlight" => {
@@ -365,49 +367,49 @@ pub fn apply_effect_text(source: &Pixels, id: &str, values: &[f64], mix: f64, te
                 gradient_fill(source, 0.0, 16746536.0, 2646271.0, false, v(0, 0.0), 100.0, 50.0, 50.0, v(1, 100.0) / 100.0, false, 16777215.0)
             }
         }
-        "edgeline" => edgeline(source, v(0, 25.0), v(1, 12.0), v(2, 0.0), v(3, 0.0), v(4, 16777215.0), v(5, 100.0) / 100.0),
-        "lines" => lines(source, v(0, 50.0), v(1, 25.0), v(2, 2.0), v(3, 45.0), v(4, 80.0) / 100.0, v(5, 16777215.0), v(6, 0.0), v(7, 0.0), v(8, 2646271.0)),
+        "edgeline" => crate::fx_match::edgeline(source, v(0, 25.0), v(1, 12.0), v(2, 0.0), v(3, 0.0), v(4, 16777215.0), v(5, 100.0) / 100.0),
+        "lines" => crate::fx_match::lines(source, v(0, 50.0), v(1, 25.0), v(2, 2.0), v(3, 45.0), v(4, 80.0) / 100.0, v(5, 16777215.0), v(6, 0.0), v(7, 0.0), v(8, 2646271.0)),
         "rings" => {
             if values.len() >= 3 {
-                rings(source, v(0, 0.0), v(1, 50.0), v(2, 25.0), v(3, 30.0), v(4, 100.0), v(5, 50.0), v(6, 50.0), v(7, 16777215.0), v(8, 80.0) / 100.0, v(9, 0.0), v(10, 2646271.0))
+                crate::fx_match::rings(source, v(0, 0.0), v(1, 50.0), v(2, 25.0), v(3, 30.0), v(4, 100.0), v(5, 50.0), v(6, 50.0), v(7, 16777215.0), v(8, 80.0) / 100.0, v(9, 0.0), v(10, 2646271.0))
             } else {
-                rings(source, 0.0, v(0, 50.0), 25.0, 30.0, 100.0, 50.0, 50.0, 16777215.0, 0.8, 0.0, 2646271.0)
+                crate::fx_match::rings(source, 0.0, v(0, 50.0), 25.0, 30.0, 100.0, 50.0, 50.0, 16777215.0, 0.8, 0.0, 2646271.0)
             }
         }
         "speed" => {
             if values.len() >= 2 {
-                speed(source, v(0, 1.0), v(1, 70.0), v(2, 45.0), v(3, 30.0), v(4, 100.0), v(5, 50.0), v(6, 50.0), v(7, 16777215.0), v(8, 90.0) / 100.0, v(9, 60.0) / 100.0, v(10, 7.0), v(11, 0.0), v(12, 2646271.0))
+                crate::fx_match::speed(source, v(0, 1.0), v(1, 70.0), v(2, 45.0), v(3, 30.0), v(4, 100.0), v(5, 50.0), v(6, 50.0), v(7, 16777215.0), v(8, 90.0) / 100.0, v(9, 60.0) / 100.0, v(10, 7.0), v(11, 0.0), v(12, 2646271.0))
             } else {
-                speed(source, 1.0, v(0, 70.0), 45.0, 30.0, 100.0, 50.0, 50.0, 16777215.0, 0.9, 0.6, 7.0, 0.0, 2646271.0)
+                crate::fx_match::speed(source, 1.0, v(0, 70.0), 45.0, 30.0, 100.0, 50.0, 50.0, 16777215.0, 0.9, 0.6, 7.0, 0.0, 2646271.0)
             }
         }
         "pattern" => {
             if values.len() >= 4 {
-                pattern(source, v(0, 0.0), v(1, 1973790.0), v(2, 16777215.0), v(3, 100.0), v(4, 0.0), v(5, 0.0), v(6, 0.0), v(7, 50.0) / 100.0)
+                crate::fx_match::pattern(source, v(0, 0.0), v(1, 1973790.0), v(2, 16777215.0), v(3, 100.0), v(4, 0.0), v(5, 0.0), v(6, 0.0), v(7, 50.0) / 100.0)
             } else {
-                pattern(source, 0.0, 1973790.0, 16777215.0, v(0, 100.0), 0.0, 0.0, 0.0, v(1, 50.0) / 100.0)
+                crate::fx_match::pattern(source, 0.0, 1973790.0, 16777215.0, v(0, 100.0), 0.0, 0.0, 0.0, v(1, 50.0) / 100.0)
             }
         }
-        "halftoneprint" => halftoneprint(source, v(0, 80.0), v(1, 0.0), v(2, 0.0), v(3, 0.0), v(4, 0.0), v(5, 16777215.0)),
-        "bokeh" => bokeh(source, v(0, 45.0) / 100.0, v(1, 40.0) / 100.0, v(2, 60.0) / 100.0, v(3, 0.0), v(4, 30.0) / 100.0, v(5, 70.0) / 100.0, v(6, 0.0), v(7, 35.0) / 100.0, v(8, 0.0), v(9, 16768426.0), v(10, 4.0)),
-        "flare" => flare(source, v(0, 72.0) / 100.0, v(1, 28.0) / 100.0, v(2, 75.0) / 100.0, v(3, 50.0) / 100.0, v(4, 2.0), v(5, 55.0) / 100.0, v(6, 60.0) / 100.0, v(7, 50.0) / 100.0, v(8, 16774600.0), v(9, 40.0) / 100.0, v(10, 0.0)),
+        "halftoneprint" => crate::fx_match::halftone_print(source, v(0, 80.0), v(1, 0.0), v(2, 0.0), v(3, 0.0), v(4, 0.0), v(5, 16777215.0)),
+        "bokeh" => crate::fx_match::bokeh(source, v(0, 45.0) / 100.0, v(1, 40.0) / 100.0, v(2, 60.0) / 100.0, v(3, 0.0), v(4, 30.0) / 100.0, v(5, 70.0) / 100.0, v(6, 0.0), v(7, 35.0) / 100.0, v(8, 0.0), v(9, 16768426.0), v(10, 4.0)),
+        "flare" => crate::fx_match::flare(source, v(0, 72.0) / 100.0, v(1, 28.0) / 100.0, v(2, 75.0) / 100.0, v(3, 50.0) / 100.0, v(4, 2.0), v(5, 55.0) / 100.0, v(6, 60.0) / 100.0, v(7, 50.0) / 100.0, v(8, 16774600.0), v(9, 40.0) / 100.0, v(10, 0.0)),
         "leak" => {
             if values.len() >= 4 {
-                leak(source, v(0, 0.0), v(1, 215.0) + (v(6, 3.0) - 3.0) * 4.0, v(2, 55.0) / 100.0, v(3, 75.0) / 100.0, v(4, 35.0) / 100.0, v(5, 0.0) >= 0.5)
+                crate::fx_match::leak(source, v(0, 0.0), v(1, 215.0), v(2, 55.0) / 100.0, v(3, 75.0) / 100.0, v(4, 35.0) / 100.0, v(5, 0.0) >= 0.5, v(6, 3.0))
             } else {
-                leak(source, 0.0, 215.0, 0.55, v(0, 75.0) / 100.0, 0.35, false)
+                crate::fx_match::leak(source, 0.0, 215.0, 0.55, v(0, 75.0) / 100.0, 0.35, false, 3.0)
             }
         }
         "beams" => {
             if values.len() >= 3 {
-                beams(source, v(0, 18.0) / 100.0, v(1, 4.0) / 100.0, v(2, 65.0) / 100.0, v(3, 52.0) + (v(10, 6.0) - 6.0) * 1.5, v(4, 70.0), v(5, 9.0), v(6, 70.0) / 100.0, v(7, 55.0) / 100.0, v(8, 16774344.0), v(9, 60.0) / 100.0)
+                crate::fx_match::beams(source, v(0, 18.0) / 100.0, v(1, 4.0) / 100.0, v(2, 65.0) / 100.0, v(3, 52.0), v(4, 70.0), v(5, 9.0), v(6, 70.0) / 100.0, v(7, 55.0) / 100.0, v(8, 16774344.0), v(9, 60.0) / 100.0, v(10, 6.0))
             } else {
-                beams(source, 0.18, 0.04, v(0, 65.0) / 100.0, 52.0, 70.0, 9.0, 0.70, 0.55, 16774344.0, 0.6)
+                crate::fx_match::beams(source, 0.18, 0.04, v(0, 65.0) / 100.0, 52.0, 70.0, 9.0, 0.70, 0.55, 16774344.0, 0.6, 6.0)
             }
         }
-        "dust" => dust(source, v(0, 50.0) / 100.0, v(1, 35.0) / 100.0, v(2, 70.0) / 100.0, v(3, 16774364.0), v(4, 60.0) / 100.0, v(5, 40.0) / 100.0, v(6, 9.0)),
-        "sparkles" => sparkles(source, v(0, 22.0), v(1, 45.0) / 100.0, v(2, 0.0), v(3, 80.0) / 100.0, v(4, 16775406.0), v(5, 0.0), v(6, 1.0), v(7, 2.0)),
-        "perspective" => perspective(source, v(0, 35.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0) >= 0.5, v(3, 0.0) >= 0.5, v(4, 16777215.0)),
+        "dust" => crate::fx_match::dust(source, v(0, 50.0) / 100.0, v(1, 35.0) / 100.0, v(2, 70.0) / 100.0, v(3, 16774364.0), v(4, 60.0) / 100.0, v(5, 40.0) / 100.0, v(6, 9.0)),
+        "sparkles" => crate::fx_match::sparkles(source, v(0, 22.0), v(1, 45.0) / 100.0, v(2, 0.0), v(3, 80.0) / 100.0, v(4, 16775406.0), v(5, 0.0), v(6, 1.0), v(7, 2.0)),
+        "perspective" => crate::fx_match::perspective(source, v(0, 35.0), v(1, 0.0), v(2, 0.0) >= 0.5, v(3, 0.0) >= 0.5, v(4, 16777215.0)),
         "grain" => grain(source, v(0, 40.0) / 100.0, v(1, 0.0), v(2, 1.0) as i32, v(3, 0.0) >= 0.5),
         "fisheye" => fisheye(source, v(0, 40.0) / 100.0, v(1, 0.0), v(2, 0.0)),
         "median" => median(source, v(0, 1.0) as i32),
@@ -416,11 +418,11 @@ pub fn apply_effect_text(source: &Pixels, id: &str, values: &[f64], mix: f64, te
         "denoise" => denoise(source, v(0, 50.0) / 100.0, v(1, 60.0) / 100.0),
         "zoom" => zoom_blur(source, v(0, 60.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0) / 100.0),
         "spin" => spin_blur(source, v(0, 60.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0) / 100.0),
-        "swirl" => swirl(source, v(0, 180.0), v(1, 70.0) / 100.0),
+        "swirl" => crate::fx_match::swirl(source, v(0, 180.0), v(1, 70.0) / 100.0, v(2, 0.0), v(3, 0.0)),
         "wave" => wave(source, v(0, 40.0) / 100.0, v(1, 30.0), v(2, 0.0)),
-        "frosted" => frosted(source, v(0, 55.0) / 100.0),
-        "crystallize" => crystallize(source, v(0, 40.0), long),
-        "halftone" => halftone(source, v(0, 35.0), v(1, 45.0), v(2, 0.0) >= 0.5),
+        "frosted" => crate::fx_match::frosted(source, v(0, 55.0) / 100.0, long),
+        "crystallize" => crate::fx_match::crystallize(source, v(0, 40.0), long),
+        "halftone" => crate::fx_match::halftone(source, v(0, 35.0), v(1, 45.0), v(2, 0.0) >= 0.5),
         "sketch" => sketch(source, v(0, 30.0) / 100.0, v(1, 0.0) / 100.0),
         "dehaze" => dehaze(source, v(0, 50.0) / 100.0, v(1, 0.0) / 100.0, v(2, 40.0) / 100.0, v(3, 0.0) >= 0.5),
         "chromatic" => chromatic(source, v(0, 60.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0), v(3, 0.0)),
@@ -428,9 +430,11 @@ pub fn apply_effect_text(source: &Pixels, id: &str, values: &[f64], mix: f64, te
         "stretch" => crate::stretch::stretch(source, values),
         "caption" => {
             if values.len() >= 4 {
-                caption_with(source, values, if text.is_empty() { "Foxy" } else { text })
+                if text.trim().is_empty() { source.clone() } else { caption_with(source, values, text) }
+            } else if text.trim().is_empty() {
+                source.clone()
             } else {
-                caption(source, v(0, 32.0), if text.is_empty() { "Foxy" } else { text })
+                caption(source, v(0, 32.0), text)
             }
         }
         _ => source.clone(),
@@ -1927,7 +1931,7 @@ mod tests {
         let ids: Vec<_> = all_effects().into_iter().map(|e| e.id).collect();
         for id in [
             "blur", "motion", "zoom", "spin", "denoise", "median", "posterize", "threshold", "emboss",
-            "edges", "sketch", "halftone", "pixelate", "crystallize", "negative", "fisheye", "swirl",
+            "edges", "sketch", "halftone", "pixelate", "pixelize", "crystallize", "negative", "fisheye", "swirl",
             "wave", "frosted", "vignette", "grain", "bw", "dehaze", "document", "chromatic", "cellophane",
             "halftoneprint", "lines", "rings", "speed", "gradient", "pattern", "edgeline", "bokeh",
             "flare", "leak", "beams", "dust", "sparkles", "glow", "spotlight", "stretch", "perspective",
@@ -1981,9 +1985,9 @@ mod tests {
         let swirled = apply_effect(&src, "swirl", &[180.0, 70.0], 1.0);
         assert_eq!(swirled.width, 16);
         let titled = apply_effect(&src, "caption", &[32.0], 1.0);
-        assert!(titled.height > src.height);
+        assert_eq!(titled.height, src.height);
         let named = apply_effect_text(&src, "caption", &[32.0], 1.0, "Hola");
-        assert_ne!(named.rgba, titled.rgba);
+        assert!(named.height > src.height);
         let top = apply_effect_text(&src, "caption", &[0.0, 7.0, 3.0, 0.0], 1.0, "Hola");
         assert!(top.height > src.height);
         assert_ne!(top.pixel(0, 0), src.pixel(0, 0));
@@ -2000,6 +2004,26 @@ mod tests {
         let side = apply_effect(&src, "beams", &[18.0, 4.0, 80.0, 0.0, 70.0, 9.0, 80.0, 40.0], 1.0);
         assert_ne!(down.rgba, src.rgba);
         assert_ne!(down.rgba, side.rgba);
+    }
+
+    #[test]
+    fn mosaic_averages_and_pixelize_keeps_blocks() {
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                let v = if x < 3 { 0 } else { 200 };
+                rgba[i] = v;
+                rgba[i + 1] = v;
+                rgba[i + 2] = v;
+                rgba[i + 3] = 255;
+            }
+        }
+        let src = Pixels::new(8, 8, rgba);
+        let mosaic = apply_effect(&src, "pixelate", &[100.0], 1.0);
+        let blocks = apply_effect(&src, "pixelize", &[100.0], 1.0);
+        assert_ne!(mosaic.pixel(2, 2), blocks.pixel(2, 2));
+        assert_eq!(blocks.pixel(2, 2), blocks.pixel(3, 2));
     }
 
     #[test]

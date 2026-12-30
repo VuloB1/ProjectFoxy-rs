@@ -11,6 +11,7 @@ pub mod effects;
 pub mod festive;
 pub mod folder;
 pub mod frame;
+mod fx_match;
 pub mod histogram;
 pub mod i18n;
 pub mod lens;

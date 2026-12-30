@@ -14,10 +14,8 @@ fn svg_for(name: &str) -> String {
         "next" => r#"<path d="M10 5l6 7-6 7"/>"#,
         "zoom-out" => r#"<circle cx="10" cy="10" r="6"/><path d="M14.2 14.2 20 20M7 10h6"/>"#,
         "zoom-in" => r#"<circle cx="10" cy="10" r="6"/><path d="M14.2 14.2 20 20M7 10h6M10 7v6"/>"#,
-        "rotate-left" => {
-            r#"<path d="M12 3a9 9 0 1 0 8.5 6.1"/><path d="M12 3 8.2 6.2M12 3l.4 5"/>"#
-        }
-        "rotate-right" => r#"<path d="M12 3a9 9 0 1 1-8.5 6.1"/><path d="M12 3l3.8 3.2M12 3l-.4 5"/>"#,
+        "rotate-left" => r#"<path d="M3 12a9 9 0 1 0 9-9c-2.52 0-4.93 1-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#,
+        "rotate-right" => r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#,
         "fit" => r#"<path d="M4 9V4h5M15 4h5v5M4 15v5h5M15 20h5v-5"/>"#,
         "compare" => r#"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/>"#,
         "undo" => r#"<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
@@ -77,7 +75,8 @@ fn svg_for(name: &str) -> String {
         "split-v" => r#"<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 12h17"/>"#,
         "min" => r#"<path d="M7 12h10"/>"#,
         "max" => r#"<rect x="7" y="7" width="10" height="10"/>"#,
-        "restore" => r#"<path d="M9 7h8v8M7 9h8v8H7z"/>"#,
+        "restore" => r#"<path d="M9 7h8v8"/><rect x="7" y="9" width="8" height="8"/>"#,
+        "cap-close" => r#"<path d="M5 5l14 14M19 5 5 19"/>"#,
         _ => r#"<circle cx="12" cy="12" r="8"/>"#,
     };
     format!(

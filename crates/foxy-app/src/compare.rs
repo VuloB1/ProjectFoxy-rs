@@ -4,7 +4,7 @@ use gpui::AnyElement;
 
 const MAX_PANES: usize = 10;
 const MAX_ZOOM: f32 = 64.0;
-const DOCK_WIDTH: f32 = 9.0 * 34.0 + 60.0 + 100.0 + 22.0 + 2.0 + 13.0 * 4.0;
+const DOCK_WIDTH: f32 = 9.0 * ui::DOCK_BTN + 60.0 + 100.0 + 22.0 + 2.0 + 13.0 * 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct View {
@@ -406,8 +406,8 @@ impl Viewer {
         let (link_icon, link_tip) = if cmp.linked { ("link", "Zoom vinculado: activado (Shift mueve solo una)") } else { ("link-off", "Zoom vinculado: desactivado") };
         let dim = |el: gpui::Stateful<gpui::Div>, ok: bool| el.when(!ok, |el| el.opacity(0.4)).into_any_element();
         vec![
-            self.tool(cx, "cmp-link", link_icon, link_tip, cmp.linked, |this, _| this.compare.set_linked(!this.compare.linked)).into_any_element(),
-            self.tool(cx, "cmp-fit", "fit", "Ajustar todas a la ventana", false, |this, _| this.compare.reset()).into_any_element(),
+            self.tool(cx, "cmp-link", link_icon, link_tip, cmp.linked, |this, _| this.compare.set_linked(!this.compare.linked)).w(px(ui::DOCK_BTN)).into_any_element(),
+            self.tool(cx, "cmp-fit", "fit", "Ajustar todas a la ventana", false, |this, _| this.compare.reset()).w(px(ui::DOCK_BTN)).into_any_element(),
             self.chip(cx, "cmp-100", "100 %", false, |this, cx| {
                 let (_, _, w, h) = this.canvas_box();
                 let areas = this.compare.areas(w, h);
@@ -434,16 +434,16 @@ impl Viewer {
                     this.retire(old);
                     this.compare.active = this.compare.active.min(this.compare.panes.len() - 1);
                 }
-            }), n > 1),
+            }).w(px(ui::DOCK_BTN)), n > 1),
             div().w(px(22.0)).flex_none().flex().justify_center().child(n.to_string()).into_any_element(),
             dim(self.tool(cx, "cmp-more", "plus", "Una imagen más", false, |this, cx| {
                 let next = this.compare.next_unshown(&this.folder, this.index);
                 this.compare.push(next);
                 this.load_compare(cx);
-            }), n < MAX_PANES),
+            }).w(px(ui::DOCK_BTN)), n < MAX_PANES),
             self.chip(cx, "cmp-auto", "Automático", cmp.layout == 0, |this, _| this.compare.layout = 0).w(px(100.0)).flex().justify_center().into_any_element(),
-            self.tool(cx, "cmp-row", "split-h", "Todas en una fila", cmp.layout == 1, |this, _| this.compare.layout = 1).into_any_element(),
-            self.tool(cx, "cmp-col", "split-v", "Todas en una columna", cmp.layout == 2, |this, _| this.compare.layout = 2).into_any_element(),
+            self.tool(cx, "cmp-row", "split-h", "Todas en una fila", cmp.layout == 1, |this, _| this.compare.layout = 1).w(px(ui::DOCK_BTN)).into_any_element(),
+            self.tool(cx, "cmp-col", "split-v", "Todas en una columna", cmp.layout == 2, |this, _| this.compare.layout = 2).w(px(ui::DOCK_BTN)).into_any_element(),
             self.dock_sep(),
             self.tool(cx, "cmp-pick", "open", "Elegir imágenes…", false, |this, cx| {
                 let d = this.image_dialog("Elige las imágenes que quieres comparar");
@@ -454,8 +454,9 @@ impl Viewer {
                     this.load_compare(cx);
                 }
             })
+            .w(px(ui::DOCK_BTN))
             .into_any_element(),
-            self.tool(cx, "cmp-close", "close", "Volver a una sola imagen", false, |this, _| this.close_compare()).into_any_element(),
+            self.tool(cx, "cmp-close", "close", "Volver a una sola imagen", false, |this, _| this.close_compare()).w(px(ui::DOCK_BTN)).into_any_element(),
         ]
     }
 }
