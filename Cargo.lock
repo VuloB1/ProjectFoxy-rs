@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "foxy-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "embed-resource",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "foxy-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gif 0.13.3",
  "image",

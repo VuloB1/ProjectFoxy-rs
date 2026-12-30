@@ -21,7 +21,7 @@ Esta versión es solo para Windows.
 Para el zip portable y, si Inno Setup está instalado, el instalador:
 
 ```powershell
-.\tools\pack-windows.ps1 -Version 0.1.1
+.\tools\pack-windows.ps1 -Version 0.1.2
 ```
 
 El instalador se llama **Foxy Viewer RS** y convive con el original: tiene su propia carpeta, identificador y entrada de inicio automático. En el primer arranque copia las preferencias del original sin modificarlas.
