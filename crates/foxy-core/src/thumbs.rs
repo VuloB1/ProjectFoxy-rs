@@ -18,6 +18,12 @@ impl ThumbnailCache {
         }
     }
 
+    pub fn clear_memory(&self) {
+        if let Ok(mut memory) = self.memory.lock() {
+            memory.clear();
+        }
+    }
+
     pub fn get(&self, path: &Path, edge: u32) -> Option<Pixels> {
         let key = cache_key(path, edge);
         if let Some(hit) = self.memory.lock().ok()?.get(&key).cloned() {
@@ -66,4 +72,21 @@ fn hash_path(path: &Path) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.to_string_lossy().to_lowercase().hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_memory_drops_the_cached_thumb() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/format_sample.png");
+        let cache = ThumbnailCache::new(dir.path().into());
+        assert!(cache.get(&path, 32).is_some());
+        assert!(!cache.memory.lock().unwrap().is_empty());
+        cache.clear_memory();
+        assert!(cache.memory.lock().unwrap().is_empty());
+        assert!(cache.get(&path, 32).is_some());
+    }
 }

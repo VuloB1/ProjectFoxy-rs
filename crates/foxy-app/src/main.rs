@@ -42,6 +42,7 @@ use image::{Frame, ImageBuffer, Rgba};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{apply_accent, theme_by_id, Theme, ACCENTS, THEMES};
@@ -142,12 +143,15 @@ struct Viewer {
     lens_strength: f64,
     straighten: f64,
     preload: Arc<Mutex<HashMap<PathBuf, ImageDocument>>>,
+    parked: Arc<AtomicBool>,
     reader_sharpen: i32,
     pixel_integer: bool,
     pixel_checker: bool,
     pixel_grid: bool,
     pixel_preview: Option<Arc<RenderImage>>,
     pixel_preview_size: (u32, u32),
+    pixel_src: Option<Arc<foxy_core::Pixels>>,
+    pixel_job: (u32, u32),
     zoom_hud: Option<Instant>,
     /// What the notices showed and since when.
     notices: [(String, Instant); 2],
@@ -226,6 +230,7 @@ struct Viewer {
     accent_id: String,
     smooth_zoom: bool,
     zoom_glide: Option<(f32, f32, f32)>,
+    zoom_wheel: f32,
     strip_mode: String,
     strip_thumb: u32,
     strip_columns: u32,
@@ -320,12 +325,15 @@ impl Viewer {
             lens_strength: 100.0,
             straighten: 0.0,
             preload: Arc::new(Mutex::new(HashMap::new())),
+            parked: Arc::new(AtomicBool::new(false)),
             reader_sharpen,
             pixel_integer,
             pixel_checker,
             pixel_grid,
             pixel_preview: None,
             pixel_preview_size: (0, 0),
+            pixel_src: None,
+            pixel_job: (0, 0),
             zoom_hud: None,
             notices: [(String::new(), Instant::now()), (String::new(), Instant::now())],
             book: None,
@@ -400,6 +408,7 @@ impl Viewer {
             accent_id,
             smooth_zoom,
             zoom_glide: None,
+            zoom_wheel: 0.0,
             strip_mode,
             strip_thumb,
             strip_columns,
@@ -534,6 +543,46 @@ impl Viewer {
         self.loading = false;
     }
 
+    fn park_images(&mut self) {
+        self.parked.store(true, Ordering::SeqCst);
+        self.doc_serial = self.doc_serial.wrapping_add(1);
+        self.loading = false;
+        self.leave_mode();
+        if self.path.is_some() {
+            self.document = None;
+            self.stack.clear();
+            self.saved_recipe = self.stack.recipe_key();
+            self.edit_snapshot = None;
+        }
+        self.refresh_preview();
+        let old = self.pixel_preview.take();
+        self.retire(old);
+        self.pixel_preview_size = (0, 0);
+        if let Ok(mut cache) = self.preload.lock() {
+            cache.clear();
+        }
+        self.retired.extend(self.thumb_images.drain(..).flatten());
+        self.thumb_images.clear();
+        self.thumbs_for.clear();
+        self.thumbs.clear_memory();
+        self.hist_cache.take();
+        self.clear_ocr();
+        self.gif.release(&mut self.retired);
+        self.collage.release(&mut self.retired);
+        platform::trim_memory();
+    }
+
+    fn unpark_images(&mut self, cx: &mut Context<Self>) {
+        if !self.parked.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        if self.document.is_none() {
+            if let Some(path) = self.path.clone() {
+                self.open_path_async(path, cx);
+            }
+        }
+    }
+
     fn open_path_async(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if gif_ui::is_video(&path) {
             if !self.tool_open() && self.mode != Mode::Collage {
@@ -557,6 +606,7 @@ impl Viewer {
         self.error.clear();
         self.status = self.t("Abriendo imagen…");
         self.doc_serial = self.doc_serial.wrapping_add(1);
+        cx.notify();
         let serial = self.doc_serial;
         cx.spawn(async move |this, cx| {
             let decoding = cx.background_executor().spawn({
@@ -625,7 +675,7 @@ impl Viewer {
     }
 
     fn kick_preload(&self) {
-        if self.folder.len() < 2 {
+        if self.parked.load(Ordering::SeqCst) || self.strip_mode == "off" || !self.strip_visible() || self.folder.len() < 2 {
             return;
         }
         let len = self.folder.len();
@@ -634,14 +684,21 @@ impl Viewer {
             self.folder[(self.index + len - 1) % len].clone(),
         ];
         let cache = self.preload.clone();
+        let parked = self.parked.clone();
         std::thread::spawn(move || {
             for path in paths {
+                if parked.load(Ordering::SeqCst) {
+                    return;
+                }
                 if cache.lock().map(|c| c.contains_key(&path)).unwrap_or(true) {
                     continue;
                 }
                 if let Ok(doc) = decode_path(&path, None) {
+                    if parked.load(Ordering::SeqCst) {
+                        return;
+                    }
                     if let Ok(mut slot) = cache.lock() {
-                        if slot.len() >= 4 {
+                        if slot.len() >= 2 {
                             slot.clear();
                         }
                         slot.insert(path, doc);
@@ -652,6 +709,13 @@ impl Viewer {
     }
 
     fn refresh_thumbs_async(&mut self, cx: &mut Context<Self>) {
+        if self.parked.load(Ordering::SeqCst) || !self.strip_visible() {
+            self.retired.extend(self.thumb_images.drain(..).flatten());
+            self.thumb_images.clear();
+            self.thumbs_for.clear();
+            self.thumbs.clear_memory();
+            return;
+        }
         if self.thumbs_for == self.folder {
             return;
         }
@@ -1023,7 +1087,7 @@ impl Viewer {
             "s" if event.keystroke.modifiers.control && self.mode == Mode::Edit && (self.stack.can_undo() || self.dirty()) => self.save_current(cx),
             "z" if event.keystroke.modifiers.control && self.mode == Mode::Edit => self.step_history(event.keystroke.modifiers.shift),
             "y" if event.keystroke.modifiers.control && self.mode == Mode::Edit => self.step_history(true),
-            key @ ("=" | "+" | "-") if event.keystroke.modifiers.control => self.zoom_center(if key == "-" { 1.0 / 1.12 } else { 1.12 }, cx),
+            key @ ("=" | "+" | "-") if event.keystroke.modifiers.control => self.zoom_center(if key == "-" { 1.0 / 1.08 } else { 1.08 }, cx),
             "0" if event.keystroke.modifiers.control => self.fit_view(),
             "1" if event.keystroke.modifiers.control => self.toggle_actual_size(),
             "r" if self.mode == Mode::View => {
@@ -1146,6 +1210,7 @@ impl Viewer {
             return false;
         }
         if self.settings.get_bool("window/keepInTray", false) {
+            self.park_images();
             platform::set_tray_visible(true);
             platform::hide_main_window();
             return false;
@@ -1268,14 +1333,29 @@ impl Viewer {
     }
 
     fn pick_open(&mut self, cx: &mut Context<Self>) {
+        if platform::dialog_busy() {
+            return;
+        }
         let exts: Vec<&str> = foxy_core::supported_extensions().iter().copied().chain(gif_ui::VIDEOS).collect();
         let filter = self.tf("Imágenes, vídeos y cómics (%1)", &[&"*.jpg *.png *.mp4 *.cbz …"]);
-        if let Some(path) = native_dialog(|| rfd::FileDialog::new()
-            .add_filter(filter, &exts)
-            .pick_file())
-        {
-            self.request_open(path, cx);
-        }
+        let dialog = rfd::AsyncFileDialog::new().add_filter(filter, &exts);
+        platform::set_dialog_busy(true);
+        cx.spawn(async move |this, cx| {
+            let picked = dialog.pick_file().await.map(|file| file.path().to_path_buf());
+            if this
+                .update(cx, |this, cx| {
+                    platform::set_dialog_busy(false);
+                    if let Some(path) = picked {
+                        this.request_open(path, cx);
+                    }
+                    cx.notify();
+                })
+                .is_err()
+            {
+                platform::set_dialog_busy(false);
+            }
+        })
+        .detach();
     }
 
     /// Fed by a timer: a hidden window does not render.
@@ -1288,10 +1368,13 @@ impl Viewer {
         match event {
             platform::TrayEvent::Open => {
                 if let Some(path) = platform::take_handed() {
+                    self.parked.store(false, Ordering::SeqCst);
                     if matches!(self.mode, Mode::Compare | Mode::Gif | Mode::Collage) {
                         self.leave_mode();
                     }
                     self.request_open(path, cx);
+                } else {
+                    self.unpark_images(cx);
                 }
             }
             platform::TrayEvent::Quit => {
@@ -1427,8 +1510,24 @@ impl Render for Viewer {
                 self.strip_open = true;
             }
         }
+        let thumbs_stale = if self.strip_visible() {
+            self.thumbs_for != self.folder
+        } else {
+            !self.thumb_images.is_empty() || !self.thumbs_for.is_empty()
+        };
+        if thumbs_stale {
+            cx.defer_in(window, |this, _, cx| {
+                if this.strip_visible() {
+                    if this.thumbs_for != this.folder {
+                        this.refresh_thumbs_async(cx);
+                    }
+                } else if !this.thumb_images.is_empty() || !this.thumbs_for.is_empty() {
+                    this.refresh_thumbs_async(cx);
+                }
+            });
+        }
         self.prepare_editor(cx);
-        self.prepare_pixel_preview();
+        self.prepare_pixel_preview(cx);
         self.prepare_collage();
         self.prepare_gif(cx);
         for image in self.retired.drain(..) {
@@ -1589,7 +1688,7 @@ impl Viewer {
             .items_center()
             .gap_2()
             .when(!self.error.is_empty(), |el| el.child(pill(self.t(&self.error)).bg(rgb(0xd5484d)).text_color(rgb(0xffffff))))
-            .when(!self.status.is_empty() && self.mode != Mode::Read, |el| el.child(hint(self.t(&self.status))))
+            .when(!self.status.is_empty() && self.mode != Mode::Read && !self.loading, |el| el.child(hint(self.t(&self.status))))
             .when(self.cropping() && self.crop == (0.0, 0.0, 1.0, 1.0), |el| el.child(hint(self.t("Arrastra sobre la imagen para seleccionar el área a recortar"))))
             .when_some(self.image_rect().filter(|_| viewer && self.zoom_hud.is_some()), |el, r| el.child(hint(format!("{}%", (r.2 / r.4 as f32 * 100.0).round() as i32))))
     }
@@ -1778,11 +1877,18 @@ impl Viewer {
             .items_center()
             .justify_center()
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let dy = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                let dy = ui::wheel(event);
                 if dy == 0.0 {
                     return;
                 }
-                let factor = if dy > 0.0 { 1.05 } else { 1.0 / 1.05 };
+                let factor = if this.pixel_mode && this.pixel_integer {
+                    if !pixel_wheel_step(&mut this.zoom_wheel, dy) {
+                        return;
+                    }
+                    if dy > 0.0 { 1.08 } else { 1.0 / 1.08 }
+                } else {
+                    ui::view_zoom_factor(dy)
+                };
                 this.zoom_at(factor, f32::from(event.position.x), f32::from(event.position.y));
                 this.tick_smooth_zoom(cx);
                 if !this.smooth_zoom {
@@ -1974,7 +2080,10 @@ impl Viewer {
                 this.ocr_drag = false;
             }));
 
-        if let Some(image) = self.pixel_preview.as_ref().or(self.preview.as_ref()) {
+        let sharp = self.image_rect().and_then(|(_, _, dw, dh, iw, ih)| pixel_preview_dims(dw, dh, iw, ih));
+        let stale = sharp.is_some_and(|size| self.pixel_preview_size != size);
+        let preview = if self.zoom_glide.is_some() || stale { self.preview.as_ref() } else { self.pixel_preview.as_ref().or(self.preview.as_ref()) };
+        if let Some(image) = preview {
             if let Some((x, y, dw, dh, iw, ih)) = self.image_rect() {
                 let (ox, oy, _, _) = self.canvas_box();
                 let mut frame = div()
@@ -2105,7 +2214,55 @@ impl Viewer {
                     .child(self.note("Ctrl+O")),
             );
         }
+        if self.loading {
+            canvas = canvas.child(self.loading_pill());
+        }
         canvas.into_any_element()
+    }
+
+    fn loading_pill(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let radius = if theme.radius == 0.0 { 0.0 } else { 14.0 };
+        let label = if self.status.is_empty() { self.t("Abriendo imagen…") } else { self.t(&self.status) };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(230.0))
+                    .px(px(20.0))
+                    .py(px(13.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(radius))
+                    .bg(rgb(theme.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .child(div().text_sm().child(label))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(8.0))
+                            .rounded(px(if radius == 0.0 { 0.0 } else { 4.0 }))
+                            .bg(rgb(theme.border))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(72.0))
+                                    .rounded(px(if radius == 0.0 { 0.0 } else { 4.0 }))
+                                    .bg(rgb(theme.accent))
+                                    .with_animation("load-bar", gpui::Animation::new(Duration::from_millis(900)).repeat(), |bar, t| {
+                                        bar.ml(px(t * 118.0))
+                                    }),
+                            ),
+                    ),
+            )
     }
 
     fn drag_slider(&mut self, x: f32) {
@@ -2566,7 +2723,7 @@ impl Viewer {
     }
 
     fn strip_offered(&self) -> bool {
-        self.folder.len() > 1 && matches!(self.mode, Mode::View | Mode::Edit)
+        self.strip_mode != "off" && self.folder.len() > 1 && matches!(self.mode, Mode::View | Mode::Edit)
     }
 
     fn strip_visible(&self) -> bool {
@@ -2596,28 +2753,51 @@ impl Viewer {
         (x, 36.0, (self.view_w - x - edit).max(1.0), (self.view_h - 36.0 - 30.0 - rise).max(1.0))
     }
 
-    fn prepare_pixel_preview(&mut self) {
+    fn prepare_pixel_preview(&mut self, cx: &mut Context<Self>) {
         if !self.pixel_mode {
             self.retired.extend(self.pixel_preview.take());
             self.pixel_preview_size = (0, 0);
+            self.pixel_job = (0, 0);
+            return;
+        }
+        if self.zoom_glide.is_some() {
             return;
         }
         let Some((_, _, dw, dh, iw, ih)) = self.image_rect() else { return };
-        if dw / iw.max(1) as f32 <= 1.0 && dh / ih.max(1) as f32 <= 1.0 {
+        let Some((w, h)) = pixel_preview_dims(dw, dh, iw, ih) else {
             self.retired.extend(self.pixel_preview.take());
             self.pixel_preview_size = (0, 0);
+            self.pixel_job = (0, 0);
             return;
-        }
-        let cap = (4096.0 / dw.max(dh)).min(1.0);
-        let w = (dw * cap).round().max(1.0) as u32;
-        let h = (dh * cap).round().max(1.0) as u32;
+        };
         if self.pixel_preview.is_some() && self.pixel_preview_size == (w, h) {
             return;
         }
-        let Some(shown) = &self.shown else { return };
-        let scaled = foxy_core::resample::resize(shown, w, h, true);
-        self.retired.extend(self.pixel_preview.replace(rgba_to_render(&scaled)));
-        self.pixel_preview_size = (w, h);
+        if self.pixel_job == (w, h) {
+            return;
+        }
+        let Some(src) = self.pixel_src.clone() else { return };
+        self.pixel_job = (w, h);
+        let serial = self.doc_serial;
+        cx.spawn(async move |this, cx| {
+            let image = cx
+                .background_executor()
+                .spawn(async move {
+                    let scaled = foxy_core::resample::resize(&src, w, h, true);
+                    rgba_to_render(&scaled)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.doc_serial != serial || this.pixel_job != (w, h) {
+                    return;
+                }
+                this.retired.extend(this.pixel_preview.replace(image));
+                this.pixel_preview_size = (w, h);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn checkerboard(&self) -> impl IntoElement {
@@ -2677,7 +2857,7 @@ impl Viewer {
         } else {
             self.zoom
         };
-        if self.pixel_mode && self.pixel_integer && scale >= 1.0 {
+        if self.fit && self.pixel_mode && self.pixel_integer && scale >= 1.0 {
             scale = scale.floor().max(1.0);
         }
         let dw = iw as f32 * scale;
@@ -2868,9 +3048,9 @@ impl Viewer {
                 .child(self.dock_icon(cx, "open", "Abrir", |this, cx| { this.pick_open(cx); cx.notify(); }))
                 .child(self.dock_icon(cx, "prev", "Anterior", |this, cx| { this.go(-1, cx); cx.notify(); }))
                 .child(self.dock_icon(cx, "next", "Siguiente", |this, cx| { this.go(1, cx); cx.notify(); }))
-                .child(self.dock_icon(cx, "zoom-out", "Alejar", |this, cx| this.zoom_center(1.0 / 1.12, cx)))
+                .child(self.dock_icon(cx, "zoom-out", "Alejar", |this, cx| this.zoom_center(1.0 / 1.08, cx)))
                 .child(self.dock_icon(cx, "fit", "Ajustar", |this, _| this.fit_view()))
-                .child(self.dock_icon(cx, "zoom-in", "Acercar", |this, cx| this.zoom_center(1.12, cx)))
+                .child(self.dock_icon(cx, "zoom-in", "Acercar", |this, cx| this.zoom_center(1.08, cx)))
                 .child(self.dock_icon(cx, "rotate-left", "Girar izq.", |this, cx| { this.turn_view(270); cx.notify(); }))
                 .child(self.dock_icon(cx, "rotate-right", "Girar der.", |this, cx| { this.turn_view(90); cx.notify(); }))
                 .child(self.dock_icon(cx, "text", "Reconocer texto", |this, cx| this.toggle_ocr(cx)));
@@ -3575,8 +3755,34 @@ impl Viewer {
 
 }
 
+fn pixel_wheel_step(accum: &mut f32, dy: f32) -> bool {
+    if *accum != 0.0 && accum.signum() != dy.signum() {
+        *accum = 0.0;
+    }
+    let pending = *accum != 0.0;
+    *accum += dy;
+    if pending {
+        if accum.abs() >= 120.0 {
+            *accum = 0.0;
+        }
+        return false;
+    }
+    if accum.abs() >= 120.0 {
+        *accum = 0.0;
+    }
+    true
+}
+
+fn pixel_preview_dims(dw: f32, dh: f32, iw: u32, ih: u32) -> Option<(u32, u32)> {
+    if dw / iw.max(1) as f32 <= 1.0 && dh / ih.max(1) as f32 <= 1.0 {
+        return None;
+    }
+    let cap = (4096.0 / dw.max(dh)).min(1.0);
+    Some(((dw * cap).round().max(1.0) as u32, (dh * cap).round().max(1.0) as u32))
+}
+
 fn step_pixel_zoom(current: f32, zoom_in: bool) -> f32 {
-    const STEPS: [f32; 21] = [0.05, 0.1, 0.125, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0];
+    const STEPS: [f32; 30] = [0.05, 0.1, 0.125, 0.25, 0.5, 0.67, 0.8, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0];
     if zoom_in {
         STEPS.iter().copied().find(|step| *step > current * 1.0001).unwrap_or(current)
     } else {
@@ -3648,8 +3854,12 @@ fn main() {
                 move |window, cx| {
                     let view = cx.new(|cx| {
                         Viewer::watch_tray(window, cx);
-                        let mut viewer = Viewer::new(cx, open.clone());
+                        let mut viewer = Viewer::new(cx, if hidden { None } else { open.clone() });
                         viewer.unplaced = hidden;
+                        if hidden {
+                            viewer.path = open.clone();
+                            viewer.park_images();
+                        }
                         viewer
                     });
                     window.on_window_should_close(cx, {
@@ -3689,6 +3899,36 @@ mod tests {
         let next = smooth_zoom_step(1.0, 1.1, 1.0 / 60.0);
         assert!(next > 1.0 && next < 1.1);
         assert!((smooth_zoom_step(1.1, 1.1, 1.0 / 60.0) - 1.1).abs() < 0.0001);
+    }
+
+    #[test]
+    fn one_wheel_notch_zooms_about_eight_percent() {
+        let factor = crate::ui::view_zoom_factor(120.0);
+        assert!((factor - 1.08).abs() < 0.002);
+        assert!((crate::ui::view_zoom_factor(-120.0) * factor - 1.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn pixel_zoom_steps_stay_near_the_current_scale() {
+        let next = super::step_pixel_zoom(1.0, true);
+        assert!(next > 1.0 && next < 1.25);
+        assert_eq!(super::step_pixel_zoom(next, false), 1.0);
+    }
+
+    #[test]
+    fn pixel_preview_starts_above_actual_size_and_caps_at_4096() {
+        assert_eq!(super::pixel_preview_dims(800.0, 600.0, 800, 600), None);
+        assert_eq!(super::pixel_preview_dims(920.0, 690.0, 800, 600), Some((920, 690)));
+        assert_eq!(super::pixel_preview_dims(8192.0, 4096.0, 800, 400), Some((4096, 2048)));
+    }
+
+    #[test]
+    fn pixel_wheel_zooms_on_the_first_move_of_a_notch() {
+        let mut accum = 0.0;
+        assert!(super::pixel_wheel_step(&mut accum, 30.0));
+        assert!(!super::pixel_wheel_step(&mut accum, 30.0));
+        assert!(!super::pixel_wheel_step(&mut accum, 60.0));
+        assert!(super::pixel_wheel_step(&mut accum, 120.0));
     }
 }
 

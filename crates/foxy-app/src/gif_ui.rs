@@ -322,6 +322,16 @@ impl Default for GifStudio {
 }
 
 impl GifStudio {
+    pub fn release(&mut self, retired: &mut Vec<Arc<RenderImage>>) {
+        retired.extend(self.frames.drain(..));
+        retired.extend(self.trash.drain(..));
+        if let Some((_, image)) = self.crop.take() {
+            retired.push(image);
+        }
+        retired.extend(self.entries.drain(..).map(|entry| entry.thumb));
+        *self = Self::default();
+    }
+
     fn touch(&mut self) {
         self.stale = true;
         self.estimate = None;

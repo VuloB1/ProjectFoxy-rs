@@ -100,6 +100,13 @@ pub fn hide_main_window() {
     show_or_hide_main(false);
 }
 
+pub fn trim_memory() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 pub fn show_main_window() {
     show_or_hide_main(true);
 }
