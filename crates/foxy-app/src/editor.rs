@@ -106,10 +106,13 @@ impl Viewer {
     }
 
     pub fn show_pixels(&mut self, pixels: Pixels, image: Option<Arc<RenderImage>>, scale: f32) {
-        let image = image.unwrap_or_else(|| rgba_to_render(&pixels));
+        let src = Arc::new(pixels);
+        let image = image.unwrap_or_else(|| rgba_to_render(&src));
         let old = self.preview.replace(image);
         self.retire(old);
-        self.shown = Some(pixels);
+        self.shown = Some((*src).clone());
+        self.pixel_src = Some(src);
+        self.pixel_job = (0, 0);
         self.hist_cache.take();
         self.shown_scale = scale;
         let old = self.pixel_preview.take();
@@ -124,10 +127,11 @@ impl Viewer {
             let old = self.preview.take();
             self.retire(old);
             self.shown = None;
+            self.pixel_src = None;
+            self.pixel_job = (0, 0);
             return;
         };
         let long = doc.pixels.width.max(doc.pixels.height).max(1) as f32;
-        let proxy = doc.display_proxy.clone().unwrap_or_else(|| doc.pixels.clone());
         let plain = !self.stack.can_undo();
         let (mut pixels, scale) = if doc.is_animated() && !self.stack.can_undo() {
             (doc.animation_frames.get(self.anim_frame).unwrap_or(&doc.pixels).clone(), 1.0)
@@ -140,10 +144,12 @@ impl Viewer {
             (render_live(&base, &look, amount, &adjust), (1.0 / k) as f32)
         };
         if self.compare_hold && self.stack.can_undo() {
+            let Some(doc) = &self.document else { return };
             let mut prev = self.stack.clone();
             prev.undo();
+            let proxy = doc.display_proxy.as_ref().unwrap_or(&doc.pixels);
             let k = proxy.width.max(proxy.height).max(1) as f64 / long as f64;
-            let baked = if prev.has_structural() { prev.bake_scaled(&proxy, k) } else { proxy.clone() };
+            let baked = if prev.has_structural() { prev.bake_scaled(proxy, k) } else { proxy.clone() };
             let (look, amount, adjust) = prev.live();
             let before = render_live(&baked, &look, amount, &adjust);
             pixels = foxy_core::resample::resize(&before, pixels.width, pixels.height, false);

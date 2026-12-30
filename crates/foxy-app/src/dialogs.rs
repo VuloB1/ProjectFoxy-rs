@@ -12,7 +12,7 @@ const PAGES: [(&str, &str, &str); 4] = [
     ("info", "Acerca de", "El programa, su autor y las licencias."),
 ];
 const LANGS: [(&str, &str); 7] = [("system", "Según el sistema"), ("es", "Español"), ("en", "English"), ("pt", "Português"), ("ko", "한국어"), ("zh", "中文（简体）"), ("ja", "日本語")];
-const STRIPS: [(&str, &str); 4] = [("manual", "Manual"), ("open", "Siempre abierta"), ("closed", "Siempre cerrada"), ("auto", "Automática")];
+const STRIPS: [(&str, &str); 5] = [("manual", "Manual"), ("open", "Siempre abierta"), ("closed", "Siempre cerrada"), ("auto", "Automática"), ("off", "Desactivada")];
 const FESTIVALS: [(&str, &str); 8] = [
     ("halloween", "Halloween"),
     ("muertos", "Día de los Muertos"),
@@ -647,7 +647,7 @@ impl Viewer {
             self.card("Modo pixel")
                 .child(self.setting("Modo pixel", "Para sprites, íconos y dibujos hechos de píxeles: se ven nítidos al ampliar, sin borrosidad, y el zoom llega a 64×.", self.flag(cx, "view/pixelMode", false, true, |t, v| t.pixel_mode = v)))
                 .child(self.divider())
-                .child(self.setting("Zoom en números enteros", "1×, 2×, 3×, 4×… Las imágenes pequeñas se abren ampliadas.", self.flag(cx, "view/pixelIntegerZoom", true, px_on, |t, v| t.pixel_integer = v)))
+                .child(self.setting("Zoom en números enteros", "Pasos cortos que pasan por 1×, 2×, 3×…. Las imágenes pequeñas se abren ampliadas.", self.flag(cx, "view/pixelIntegerZoom", true, px_on, |t, v| t.pixel_integer = v)))
                 .child(self.setting("Fondo de ajedrez", "Deja ver las zonas transparentes.", self.flag(cx, "view/pixelCheckerboard", true, px_on, |t, v| t.pixel_checker = v)))
                 .child(self.setting("Cuadrícula entre píxeles", "Aparece al ampliar desde 8×.", self.flag(cx, "view/pixelGrid", true, px_on, |t, v| t.pixel_grid = v)))
                 .child(self.setting("Editar sin suavizar", "«Tamaño» y «Enderezar» copian píxeles (vecino más cercano), así no aparecen colores nuevos.", self.flag(cx, "view/pixelSharpEdit", true, px_on, |_, _| {}))),
@@ -656,7 +656,7 @@ impl Viewer {
             self.card("Barra de miniaturas")
                 .child(self.setting(
                     "Cuándo se muestra",
-                    "«Manual» la abres y cierras tú. «Automática» se cierra al editar y en ventanas estrechas. La pestaña del borde siempre puede invertir la decisión.",
+                    "«Manual» la abres y cierras tú. «Automática» se cierra al editar y en ventanas estrechas. «Desactivada» oculta la barra y no carga miniaturas ni las fotos de al lado: cada imagen se abre cuando la pides. La pestaña del borde siempre puede invertir la decisión, salvo con la barra desactivada.",
                     self.pick(cx, "s-strip", &STRIPS, &self.strip_mode, |t, k| {
                         t.strip_mode = k.into();
                         t.strip_open = true;
@@ -674,7 +674,7 @@ impl Viewer {
             .child(self.divider())
             .child(self.setting(
                 "Seguir abierto en la bandeja",
-                "Al cerrar la ventana el programa se queda cargado junto al reloj, sin ventana, y se abre al instante. Ocupa algo de memoria mientras tanto. Para salir del todo, usa «Salir» en el menú de su icono.",
+                "Al cerrar la ventana el programa se queda junto al reloj, sin ventana, y suelta las imágenes de la memoria. Al abrirlo de nuevo vuelve a cargar la última foto. Para salir del todo, usa «Salir» en el menú de su icono.",
                 self.flag(cx, "window/keepInTray", false, true, |_, v| platform::set_tray_visible(v)),
             ))
             .child(self.divider())

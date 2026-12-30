@@ -41,6 +41,11 @@ pub fn wheel_zoom(event: &ScrollEvent) -> f32 {
     1.0016f32.powf(wheel(event).clamp(-480.0, 480.0))
 }
 
+/// One Windows notch is about 120 of these units and lands near 8%.
+pub fn view_zoom_factor(wheel: f32) -> f32 {
+    1.00064f32.powf(wheel.clamp(-360.0, 360.0))
+}
+
 pub fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }

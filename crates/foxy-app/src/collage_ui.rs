@@ -72,6 +72,14 @@ fn mini_layout(rects: &[Rect], color: u32) -> gpui::Div {
 }
 
 impl CollageStudio {
+    pub fn release(&mut self, retired: &mut Vec<Arc<RenderImage>>) {
+        retired.extend(self.preview.take());
+        self.cache.clear();
+        self.doc = Collage::default();
+        self.stale = true;
+        self.opened = false;
+    }
+
     fn local(&self, pos: Point<GpuiPixels>) -> (f32, f32, f32, f32) {
         let (bx, by, bw, bh) = self.frame.get();
         let (x, y) = xy(pos);
