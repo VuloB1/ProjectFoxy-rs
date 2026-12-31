@@ -447,12 +447,14 @@ impl Viewer {
             self.dock_sep(),
             self.tool(cx, "cmp-pick", "open", "Elegir imágenes…", false, |this, cx| {
                 let d = this.image_dialog("Elige las imágenes que quieres comparar");
-                if let Some(paths) = native_dialog(|| d.pick_files()) {
-                    this.close_compare();
-                    this.mode = Mode::Compare;
-                    paths.into_iter().for_each(|p| this.compare.push(Some(p)));
-                    this.load_compare(cx);
-                }
+                spawn_dialog(cx, async move { dialog_paths(d.pick_files().await) }, |this, paths, cx| {
+                    if let Some(paths) = paths {
+                        this.close_compare();
+                        this.mode = Mode::Compare;
+                        paths.into_iter().for_each(|p| this.compare.push(Some(p)));
+                        this.load_compare(cx);
+                    }
+                });
             })
             .w(px(ui::DOCK_BTN))
             .into_any_element(),

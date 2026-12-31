@@ -64,7 +64,7 @@ pub fn fill(mut text: String, args: &[&dyn std::fmt::Display]) -> String {
 }
 
 impl Viewer {
-    pub fn image_dialog(&self, title: &str) -> rfd::FileDialog {
+    pub fn image_dialog(&self, title: &str) -> rfd::AsyncFileDialog {
         image_dialog(&self.t(title), self.tf("Imágenes (%1)", &[&"*.jpg *.png *.webp …"]))
     }
 
@@ -74,9 +74,9 @@ impl Viewer {
     }
 }
 
-fn image_dialog(title: &str, filter: String) -> rfd::FileDialog {
+fn image_dialog(title: &str, filter: String) -> rfd::AsyncFileDialog {
     let exts: Vec<&str> = foxy_core::supported_extensions().iter().copied().filter(|e| !matches!(*e, "cbz" | "zip" | "pdf")).collect();
-    rfd::FileDialog::new().set_title(title).add_filter(filter, &exts)
+    rfd::AsyncFileDialog::new().set_title(title).add_filter(filter, &exts)
 }
 
 pub fn size_text(bytes: u64) -> String {

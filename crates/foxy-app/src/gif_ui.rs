@@ -611,9 +611,12 @@ impl Viewer {
         let title = self.t("Elige las imágenes o el vídeo de la animación");
         let exts: Vec<&str> = foxy_core::supported_extensions().iter().copied().filter(|e| !matches!(*e, "cbz" | "zip" | "pdf")).chain(VIDEOS).collect();
         let filter = self.tf("Imágenes y vídeos (%1)", &[&"*.jpg *.png *.gif *.mp4 …"]);
-        if let Some(paths) = native_dialog(|| rfd::FileDialog::new().set_title(title).add_filter(filter, &exts).pick_files()) {
-            self.add_to_gif(paths, cx);
-        }
+        let dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter(filter, &exts);
+        spawn_dialog(cx, async move { dialog_paths(dialog.pick_files().await) }, |this, paths, cx| {
+            if let Some(paths) = paths {
+                this.add_to_gif(paths, cx);
+            }
+        });
     }
 
     fn gif_folder(&mut self, cx: &mut Context<Self>) {
@@ -696,48 +699,54 @@ impl Viewer {
         let enc = self.gif.encode_options();
         let label = FORMATS.iter().find(|f| f.1 == enc.format).map_or("GIF", |f| f.0);
         let title = self.t("Guardar la animación");
-        let Some(mut dest) = native_dialog(|| rfd::FileDialog::new().set_title(title).add_filter(label, &[enc.format]).set_file_name(format!("animacion.{}", enc.format)).save_file()) else { return };
-        if dest.extension().is_none() {
-            dest.set_extension(enc.format);
-        }
-        let g = &mut self.gif;
-        let (sources, plan, s) = (g.sources(), g.make_plan(), g.opts.clone());
-        let job = Job::new(plan.len());
-        let (done, cancel) = (job.done.clone(), job.cancel.clone());
-        g.export = Some(job);
-        g.result.clear();
-        g.saved = None;
-        self.watch_progress(cx);
-        cx.spawn(async move |this, cx| {
-            let file = dest.clone();
-            let stop = cancel.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let bytes = encode_all(&sources, &plan, &s, &enc, &done, &stop)?;
-                    if stop.load(Ordering::Relaxed) {
-                        return Err("Cancelado".into());
+        let dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter(label, &[enc.format]).set_file_name(format!("animacion.{}", enc.format));
+        spawn_dialog(cx, async move { dialog.save_file().await.map(dialog_path) }, move |this, dest, cx| {
+            let Some(mut dest) = dest else { return };
+            if this.gif.export.is_some() || this.gif.entries.is_empty() {
+                return;
+            }
+            if dest.extension().is_none() {
+                dest.set_extension(enc.format);
+            }
+            let g = &mut this.gif;
+            let (sources, plan, s) = (g.sources(), g.make_plan(), g.opts.clone());
+            let job = Job::new(plan.len());
+            let (done, cancel) = (job.done.clone(), job.cancel.clone());
+            g.export = Some(job);
+            g.result.clear();
+            g.saved = None;
+            this.watch_progress(cx);
+            cx.spawn(async move |this, cx| {
+                let file = dest.clone();
+                let stop = cancel.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let bytes = encode_all(&sources, &plan, &s, &enc, &done, &stop)?;
+                        if stop.load(Ordering::Relaxed) {
+                            return Err("Cancelado".into());
+                        }
+                        std::fs::write(&file, bytes).map_err(|e| e.to_string())
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let saved = this.saved_text(&dest);
+                    let g = &mut this.gif;
+                    g.export = None;
+                    match result {
+                        Ok(()) => {
+                            g.result = saved;
+                            g.saved = Some(dest);
+                        }
+                        Err(_) if cancel.load(Ordering::Relaxed) => {}
+                        Err(e) => this.gif.result = this.t(&e),
                     }
-                    std::fs::write(&file, bytes).map_err(|e| e.to_string())
+                    cx.notify();
                 })
-                .await;
-            this.update(cx, |this, cx| {
-                let saved = this.saved_text(&dest);
-                let g = &mut this.gif;
-                g.export = None;
-                match result {
-                    Ok(()) => {
-                        g.result = saved;
-                        g.saved = Some(dest);
-                    }
-                    Err(_) if cancel.load(Ordering::Relaxed) => {}
-                    Err(e) => this.gif.result = this.t(&e),
-                }
-                cx.notify();
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        });
     }
 
     /// Encodes a sample of the animation and scales the result up.

@@ -249,14 +249,17 @@ impl Viewer {
                         .child(self.note(self.t("0 = conservar el tamaño original")))
                         .child(self.note(self.tf("Calidad JPG y WebP: %1 % (se cambia en Configuración).", &[&self.batch_quality()]))),
                 )
-                .child(self.section("Destino").child(self.chip(cx, "b-dest", &dest, false, |this, _| {
+                .child(self.section("Destino").child(self.chip(cx, "b-dest", &dest, false, |this, cx| {
                     if this.batch.running.is_some() {
                         return;
                     }
                     let title = this.t("Elegir carpeta de destino");
-                    if let Some(dir) = native_dialog(|| rfd::FileDialog::new().set_title(title).pick_folder()) {
-                        this.batch.dest = Some(dir);
-                    }
+                    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+                    spawn_dialog(cx, async move { dialog.pick_folder().await.map(dialog_path) }, |this, dir, _| {
+                        if let Some(dir) = dir {
+                            this.batch.dest = Some(dir);
+                        }
+                    });
                 }).truncate()))
                 .child(div().flex_1());
             if let Some((done, total)) = b.running {

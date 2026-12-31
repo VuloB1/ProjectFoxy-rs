@@ -249,45 +249,51 @@ impl Viewer {
         }
         let (label, ext) = FORMATS[self.collage.format];
         let title = self.t("Guardar el collage");
-        let Some(mut dest) = native_dialog(|| rfd::FileDialog::new().set_title(title).add_filter(label, &[ext]).set_file_name(format!("collage.{ext}")).save_file()) else { return };
-        if dest.extension().is_none() {
-            dest.set_extension(ext);
-        }
-        let s = &mut self.collage;
-        s.exporting = true;
-        s.result = tr(self.lang, "Guardando…");
-        s.saved = None;
-        let (cells, style, quality, cache) = (s.doc.cells.clone(), s.doc.style, s.quality, s.cache.clone());
-        cx.spawn(async move |this, cx| {
-            let file = dest.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let images: Vec<_> = cells
-                        .iter()
-                        .map(|c| {
-                            let path = c.content.path.as_ref()?;
-                            let r = style.cell_rect(c.rect, style.width as f32, style.height as f32);
-                            let side = cache.get(path).cloned().flatten().map(|p| collage::needed_side(p.width, p.height, &c.content, r).clamp(640, 8192));
-                            decode_path(path, side).ok().map(|d| Arc::new(d.pixels))
-                        })
-                        .collect();
-                    save_image(&collage::render(&cells, &images, &style, style.width, style.height), &file, quality)
+        let dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter(label, &[ext]).set_file_name(format!("collage.{ext}"));
+        spawn_dialog(cx, async move { dialog.save_file().await.map(dialog_path) }, move |this, dest, cx| {
+            let Some(mut dest) = dest else { return };
+            if this.collage.exporting {
+                return;
+            }
+            if dest.extension().is_none() {
+                dest.set_extension(ext);
+            }
+            let s = &mut this.collage;
+            s.exporting = true;
+            s.result = tr(this.lang, "Guardando…");
+            s.saved = None;
+            let (cells, style, quality, cache) = (s.doc.cells.clone(), s.doc.style, s.quality, s.cache.clone());
+            cx.spawn(async move |this, cx| {
+                let file = dest.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let images: Vec<_> = cells
+                            .iter()
+                            .map(|c| {
+                                let path = c.content.path.as_ref()?;
+                                let r = style.cell_rect(c.rect, style.width as f32, style.height as f32);
+                                let side = cache.get(path).cloned().flatten().map(|p| collage::needed_side(p.width, p.height, &c.content, r).clamp(640, 8192));
+                                decode_path(path, side).ok().map(|d| Arc::new(d.pixels))
+                            })
+                            .collect();
+                        save_image(&collage::render(&cells, &images, &style, style.width, style.height), &file, quality)
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.collage.exporting = false;
+                    if result.ok {
+                        this.collage.result = this.saved_text(&dest);
+                        this.collage.saved = Some(dest);
+                    } else {
+                        this.collage.result = result.error;
+                    }
+                    cx.notify();
                 })
-                .await;
-            this.update(cx, |this, cx| {
-                this.collage.exporting = false;
-                if result.ok {
-                    this.collage.result = this.saved_text(&dest);
-                    this.collage.saved = Some(dest);
-                } else {
-                    this.collage.result = result.error;
-                }
-                cx.notify();
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        });
     }
 
     fn col_slider(&self, cx: &mut Context<Self>, id: &'static str, label: &str, field: fn(&mut Style) -> &mut f32, min: f64, max: f64, suffix: &str, decimals: usize) -> gpui::Div {
@@ -393,11 +399,13 @@ impl Viewer {
             )
             .child(
                 chips()
-                    .child(self.tool(cx, "col-add", "plus", "Agregar fotos…", false, |this, _| {
+                    .child(self.tool(cx, "col-add", "plus", "Agregar fotos…", false, |this, cx| {
                         let d = this.image_dialog("Elige las fotos del collage");
-                        if let Some(paths) = native_dialog(|| d.pick_files()) {
-                            this.collage.edit(|c| c.add_paths(&paths));
-                        }
+                        spawn_dialog(cx, async move { dialog_paths(d.pick_files().await) }, |this, paths, _| {
+                            if let Some(paths) = paths {
+                                this.collage.edit(|c| c.add_paths(&paths));
+                            }
+                        });
                     }))
                     .child(self.tool(cx, "col-folder", "folder-batch", "Toda la carpeta", false, |this, _| {
                         let paths: Vec<PathBuf> = this.folder.iter().filter(|p| is_image(p)).cloned().collect();
@@ -510,11 +518,13 @@ impl Viewer {
                 let c = this.collage.content();
                 c.flip_v = !c.flip_v;
             }))
-            .child(self.tool(cx, "col-change", "open", "Cambiar foto…", false, |this, _| {
+            .child(self.tool(cx, "col-change", "open", "Cambiar foto…", false, |this, cx| {
                 let d = this.image_dialog("Elige la foto de esta celda");
-                if let Some(p) = native_dialog(|| d.pick_file()) {
-                    *this.collage.content() = Content::of(p);
-                }
+                spawn_dialog(cx, async move { d.pick_file().await.map(dialog_path) }, |this, path, _| {
+                    if let Some(path) = path {
+                        *this.collage.content() = Content::of(path);
+                    }
+                });
             }))
             .child(self.tool(cx, "col-reset", "reset", "Restablecer", false, |this, _| this.collage.edit(|c| c.reset(c.selected))));
         if doc.free {

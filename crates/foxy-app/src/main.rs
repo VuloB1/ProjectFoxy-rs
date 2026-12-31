@@ -47,11 +47,37 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{apply_accent, theme_by_id, Theme, ACCENTS, THEMES};
 
-fn native_dialog<T>(pick: impl FnOnce() -> T) -> T {
+fn spawn_dialog<T: Send + 'static>(
+    cx: &mut Context<Viewer>,
+    dialog: impl std::future::Future<Output = T> + Send + 'static,
+    done: impl FnOnce(&mut Viewer, T, &mut Context<Viewer>) + 'static,
+) {
+    if platform::dialog_busy() {
+        return;
+    }
     platform::set_dialog_busy(true);
-    let out = pick();
-    platform::set_dialog_busy(false);
-    out
+    cx.spawn(async move |this, cx| {
+        let picked = dialog.await;
+        if this
+            .update(cx, |this, cx| {
+                platform::set_dialog_busy(false);
+                done(this, picked, cx);
+                cx.notify();
+            })
+            .is_err()
+        {
+            platform::set_dialog_busy(false);
+        }
+    })
+    .detach();
+}
+
+fn dialog_path(file: rfd::FileHandle) -> PathBuf {
+    file.path().to_path_buf()
+}
+
+fn dialog_paths(files: Option<Vec<rfd::FileHandle>>) -> Option<Vec<PathBuf>> {
+    files.map(|files| files.into_iter().map(dialog_path).collect())
 }
 
 fn app_icon() -> Arc<RenderImage> {
@@ -794,29 +820,24 @@ impl Viewer {
             self.save_current(cx);
             return;
         }
-        let Some(path) = native_dialog(|| rfd::FileDialog::new()
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imagen.png".into());
+        let dialog = rfd::AsyncFileDialog::new()
             .add_filter("PNG", &["png"])
             .add_filter("JPEG", &["jpg", "jpeg"])
             .add_filter("WebP", &["webp"])
             .add_filter("TIFF", &["tif", "tiff"])
             .add_filter("BMP", &["bmp"])
-            .set_file_name(
-                self.path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "imagen.png".into()),
-            )
-            .save_file())
-        else {
-            return;
-        };
-        let path = if path.extension().is_none() {
-            path.with_extension("png")
-        } else {
-            path
-        };
-        self.start_save(path, cx);
+            .set_file_name(name);
+        spawn_dialog(cx, async move { dialog.save_file().await.map(dialog_path) }, |this, path, cx| {
+            let Some(path) = path else { return };
+            let path = if path.extension().is_none() { path.with_extension("png") } else { path };
+            this.start_save(path, cx);
+        });
     }
 
     fn start_save(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
@@ -1042,13 +1063,17 @@ impl Viewer {
         match mode {
             Mode::Edit => self.enter_edit(),
             Mode::Read => {
-                let path = self.path.clone().or_else(|| {
+                if let Some(path) = self.path.clone() {
+                    self.open_book(&path, cx);
+                } else {
                     let title = self.t("Leer un cómic o manga");
                     let filter = self.tf("Cómics (%1)", &[&"*.cbz *.zip *.pdf"]);
-                    native_dialog(|| rfd::FileDialog::new().set_title(title).add_filter(filter, &["cbz", "zip", "pdf"]).pick_file())
-                });
-                if let Some(path) = path {
-                    self.open_book(&path, cx);
+                    let dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter(filter, &["cbz", "zip", "pdf"]);
+                    spawn_dialog(cx, async move { dialog.pick_file().await.map(dialog_path) }, |this, path, cx| {
+                        if let Some(path) = path {
+                            this.open_book(&path, cx);
+                        }
+                    });
                 }
             }
             Mode::Gif => self.mode = Mode::Gif,
@@ -1333,29 +1358,14 @@ impl Viewer {
     }
 
     fn pick_open(&mut self, cx: &mut Context<Self>) {
-        if platform::dialog_busy() {
-            return;
-        }
         let exts: Vec<&str> = foxy_core::supported_extensions().iter().copied().chain(gif_ui::VIDEOS).collect();
         let filter = self.tf("Imágenes, vídeos y cómics (%1)", &[&"*.jpg *.png *.mp4 *.cbz …"]);
         let dialog = rfd::AsyncFileDialog::new().add_filter(filter, &exts);
-        platform::set_dialog_busy(true);
-        cx.spawn(async move |this, cx| {
-            let picked = dialog.pick_file().await.map(|file| file.path().to_path_buf());
-            if this
-                .update(cx, |this, cx| {
-                    platform::set_dialog_busy(false);
-                    if let Some(path) = picked {
-                        this.request_open(path, cx);
-                    }
-                    cx.notify();
-                })
-                .is_err()
-            {
-                platform::set_dialog_busy(false);
+        spawn_dialog(cx, async move { dialog.pick_file().await.map(dialog_path) }, |this, path, cx| {
+            if let Some(path) = path {
+                this.request_open(path, cx);
             }
-        })
-        .detach();
+        });
     }
 
     /// Fed by a timer: a hidden window does not render.
