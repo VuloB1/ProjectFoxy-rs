@@ -421,6 +421,9 @@ pub struct Template {
 
 pub fn load_templates(path: &Path) -> Vec<Template> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
+    if text.trim_start().starts_with('{') {
+        return load_templates_json(&text);
+    }
     text.lines()
         .filter_map(|line| {
             let mut parts = line.split('\t');
@@ -451,19 +454,270 @@ pub fn store_templates(path: &Path, templates: &[Template]) -> std::io::Result<(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut out = String::new();
-    for t in templates {
-        let cells: Vec<String> = t
-            .cells
-            .iter()
-            .map(|c| {
-                let (r, k) = (c.rect, &c.content);
-                format!("{},{},{},{},{},{},{},{}", r.x, r.y, r.w, r.h, k.rotation, k.flip_h as u8, k.flip_v as u8, k.overflow as u8)
-            })
-            .collect();
-        out.push_str(&format!("{}\t{}\t{}\t{}\n", t.name, t.free as u8, t.style.to_text(), cells.join(";")));
+    let mut out = String::from("{\n  \"version\": 1,\n  \"templates\": [\n");
+    for (i, t) in templates.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        let s = t.style;
+        out.push_str(&format!(
+            "    {{\"name\": {}, \"options\": {{\"sizeW\": {}, \"sizeH\": {}, \"background\": {}, \"color1\": {}, \"color2\": {}, \"gradientAngle\": {}, \"photoBlur\": {}, \"transparentBackground\": {}, \"margin\": {}, \"spacing\": {}, \"radius\": {}, \"borderWidth\": {}, \"borderColor\": {}, \"shadow\": {}, \"shadowBlur\": {}, \"shadowOffset\": {}, \"cellFillOn\": {}, \"cellFill\": {}, \"free\": {}}}, \"cells\": [",
+            json_str(&t.name), s.width, s.height, s.background, s.color1, s.color2, s.gradient_angle, s.photo_blur, s.transparent, s.margin, s.spacing, s.radius, s.border_width, s.border_color, s.shadow, s.shadow_blur, s.shadow_offset, s.cell_fill_on, s.cell_fill, t.free
+        ));
+        for (k, c) in t.cells.iter().enumerate() {
+            if k > 0 {
+                out.push_str(", ");
+            }
+            let (r, n) = (c.rect, &c.content);
+            out.push_str(&format!("{{\"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}, \"rotation\": {}, \"flipH\": {}, \"flipV\": {}, \"overflow\": {}}}", r.x, r.y, r.w, r.h, n.rotation, n.flip_h, n.flip_v, n.overflow));
+        }
+        out.push_str("]}");
     }
+    out.push_str("\n  ]\n}\n");
     std::fs::write(path, out)
+}
+
+fn json_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn load_templates_json(text: &str) -> Vec<Template> {
+    let Some(Json::Obj(root)) = parse_json(text) else { return Vec::new() };
+    let Some(Json::Arr(list)) = root.iter().find(|(k, _)| k == "templates").map(|(_, v)| v) else { return Vec::new() };
+    list.iter().filter_map(template_from_json).collect()
+}
+
+fn template_from_json(value: &Json) -> Option<Template> {
+    let Json::Obj(obj) = value else { return None };
+    let name = obj.iter().find(|(k, _)| k == "name").and_then(|(_, v)| v.as_str())?.to_string();
+    let look = obj.iter().find(|(k, _)| k == "options").and_then(|(_, v)| v.as_obj());
+    let mut style = Style::default();
+    let mut free = false;
+    if let Some(look) = look {
+        let num = |key: &str, fallback: f64| look.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_f64()).unwrap_or(fallback);
+        let flag = |key: &str| look.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_bool()).unwrap_or(false);
+        style.width = (num("sizeW", 2000.0) as u32).clamp(100, 8000);
+        style.height = (num("sizeH", 2000.0) as u32).clamp(100, 8000);
+        style.background = (num("background", 0.0) as u8).min(2);
+        style.transparent = flag("transparentBackground");
+        style.color1 = (num("color1", 0xffffff as f64) as u32) & 0xffffff;
+        style.color2 = (num("color2", 0xbec3d2 as f64) as u32) & 0xffffff;
+        style.gradient_angle = num("gradientAngle", 90.0) as f32;
+        style.photo_blur = num("photoBlur", 8.0) as f32;
+        style.margin = (num("margin", 3.0) as f32).clamp(0.0, 25.0);
+        style.spacing = (num("spacing", 2.0) as f32).clamp(0.0, 15.0);
+        style.radius = (num("radius", 0.0) as f32).clamp(0.0, 100.0);
+        style.border_width = (num("borderWidth", 0.0) as f32).clamp(0.0, 8.0);
+        style.border_color = (num("borderColor", 0xffffff as f64) as u32) & 0xffffff;
+        style.shadow = (num("shadow", 0.0) as f32).clamp(0.0, 100.0);
+        style.shadow_blur = (num("shadowBlur", 1.5) as f32).clamp(0.0, 10.0);
+        style.shadow_offset = (num("shadowOffset", 0.6) as f32).clamp(0.0, 6.0);
+        style.cell_fill_on = flag("cellFillOn");
+        style.cell_fill = (num("cellFill", 0x303030 as f64) as u32) & 0xffffff;
+        free = flag("free");
+    }
+    let cells = obj
+        .iter()
+        .find(|(k, _)| k == "cells")
+        .and_then(|(_, v)| v.as_arr())
+        .into_iter()
+        .flatten()
+        .take(MAX_CELLS)
+        .filter_map(|c| {
+            let o = c.as_obj()?;
+            let n = |key: &str| o.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_f64()).unwrap_or(0.0) as f32;
+            let b = |key: &str| o.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_bool()).unwrap_or(false);
+            let (w, h) = (n("w"), n("h"));
+            (w > 0.0 && h > 0.0).then_some(Cell {
+                rect: Rect::new(n("x"), n("y"), w, h),
+                content: Content { rotation: n("rotation"), flip_h: b("flipH"), flip_v: b("flipV"), overflow: b("overflow"), ..Content::default() },
+            })
+        })
+        .collect::<Vec<_>>();
+    (!name.is_empty() && !cells.is_empty()).then_some(Template { name, style, free, cells })
+}
+
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            Json::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            Json::Num(n) => Some(*n != 0.0),
+            _ => None,
+        }
+    }
+    fn as_obj(&self) -> Option<&[(String, Json)]> {
+        match self {
+            Json::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
+    fn as_arr(&self) -> Option<&[Json]> {
+        match self {
+            Json::Arr(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+fn parse_json(text: &str) -> Option<Json> {
+    let mut p = JsonParser { s: text.as_bytes(), i: 0 };
+    let v = p.value()?;
+    p.skip();
+    (p.i == p.s.len()).then_some(v)
+}
+
+struct JsonParser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl JsonParser<'_> {
+    fn skip(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+    fn eat(&mut self, b: u8) -> bool {
+        self.skip();
+        if self.s.get(self.i) == Some(&b) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn value(&mut self) -> Option<Json> {
+        self.skip();
+        match *self.s.get(self.i)? {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => self.string().map(Json::Str),
+            b't' => self.lit(b"true", Json::Bool(true)),
+            b'f' => self.lit(b"false", Json::Bool(false)),
+            b'n' => self.lit(b"null", Json::Null),
+            _ => self.number(),
+        }
+    }
+    fn lit(&mut self, word: &[u8], value: Json) -> Option<Json> {
+        self.s.get(self.i..self.i + word.len()).filter(|s| *s == word)?;
+        self.i += word.len();
+        Some(value)
+    }
+    fn string(&mut self) -> Option<String> {
+        self.i += 1;
+        let mut out = String::new();
+        while let Some(&b) = self.s.get(self.i) {
+            self.i += 1;
+            match b {
+                b'"' => return Some(out),
+                b'\\' => match *self.s.get(self.i)? {
+                    b'"' | b'\\' | b'/' => {
+                        out.push(self.s[self.i] as char);
+                        self.i += 1;
+                    }
+                    b'n' => {
+                        out.push('\n');
+                        self.i += 1;
+                    }
+                    b'u' => {
+                        let hex = std::str::from_utf8(self.s.get(self.i + 1..self.i + 5)?).ok()?;
+                        out.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+                        self.i += 5;
+                    }
+                    _ => return None,
+                },
+                _ => {
+                    let start = self.i - 1;
+                    while self.i < self.s.len() && self.s[self.i] != b'"' && self.s[self.i] != b'\\' {
+                        self.i += 1;
+                    }
+                    out.push_str(std::str::from_utf8(&self.s[start..self.i]).ok()?);
+                }
+            }
+        }
+        None
+    }
+    fn number(&mut self) -> Option<Json> {
+        let start = self.i;
+        if self.s.get(self.i) == Some(&b'-') {
+            self.i += 1;
+        }
+        while self.s.get(self.i).is_some_and(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) {
+            self.i += 1;
+        }
+        std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok().map(Json::Num)
+    }
+    fn array(&mut self) -> Option<Json> {
+        self.i += 1;
+        let mut out = Vec::new();
+        self.skip();
+        if self.eat(b']') {
+            return Some(Json::Arr(out));
+        }
+        loop {
+            out.push(self.value()?);
+            if self.eat(b']') {
+                return Some(Json::Arr(out));
+            }
+            if !self.eat(b',') {
+                return None;
+            }
+        }
+    }
+    fn object(&mut self) -> Option<Json> {
+        self.i += 1;
+        let mut out = Vec::new();
+        self.skip();
+        if self.eat(b'}') {
+            return Some(Json::Obj(out));
+        }
+        loop {
+            self.skip();
+            let key = self.string()?;
+            if !self.eat(b':') {
+                return None;
+            }
+            out.push((key, self.value()?));
+            if self.eat(b'}') {
+                return Some(Json::Obj(out));
+            }
+            if !self.eat(b',') {
+                return None;
+            }
+        }
+    }
 }
 
 /// The collage being edited. Positions given to its methods are fractions of the whole canvas.
@@ -940,7 +1194,7 @@ mod tests {
     #[test]
     fn templates_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("t.txt");
+        let file = dir.path().join("t.json");
         let mut col = Collage::default();
         col.style.color1 = 0x123456;
         col.cells[1].content.rotation = 30.0;

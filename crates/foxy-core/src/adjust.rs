@@ -570,6 +570,15 @@ fn mean_of(bins: &[u32; 256]) -> f64 {
 }
 
 pub fn apply_cas(source: &Pixels, strength: f32) -> Pixels {
+    cas(source, strength, false)
+}
+
+/// CAS that stays inside the 3×3 it came from, so an enlargement does not grow a halo.
+pub fn apply_cas_within(source: &Pixels, strength: f32) -> Pixels {
+    cas(source, strength, true)
+}
+
+fn cas(source: &Pixels, strength: f32, within: bool) -> Pixels {
     if strength <= 0.0 {
         return source.clone();
     }
@@ -590,7 +599,13 @@ pub fn apply_cas(source: &Pixels, strength: f32) -> Pixels {
                         k += 1;
                     }
                 }
-                row[o + ch] = to_byte(cas_channel(n, strength) as f64);
+                let mut v = cas_channel(n, strength);
+                if within {
+                    let lo = n.iter().copied().fold(1.0f32, f32::min);
+                    let hi = n.iter().copied().fold(0.0f32, f32::max);
+                    v = v.clamp(lo, hi);
+                }
+                row[o + ch] = to_byte(v as f64);
             }
         }
     });

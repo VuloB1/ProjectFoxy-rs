@@ -18,7 +18,7 @@ use foxy_core::decode::{decode_path, ImageDocument};
 use foxy_core::edit::{EditStack, Operation};
 use foxy_core::effects::{all_effects, apply_effect, choice_options, default_values, param_shown, param_toggle};
 use foxy_core::rename::{apply_rename, plan_rename};
-use foxy_core::lens::{find_lens, focal_mm, lens_makers, lens_models, manual_values, profile_values};
+use foxy_core::lens::{calibrated_on_other_sensor, camera_info, camera_makers, camera_models, find_lens_for, focal_mm, guess_camera_labels, lens_models_matching, manual_values, profile_values};
 use foxy_core::festive::{festival_from_key, festival_key, festival_today, Festival};
 use foxy_core::folder::{index_of, scan_folder};
 use foxy_core::histogram::{compute_histogram, Histogram};
@@ -32,7 +32,7 @@ use gpui::AnimationExt;
 use gpui::{
     canvas, div, img, point, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ExternalPaths, ParentElement, PathBuilder, Pixels as GpuiPixels, Point, Render, RenderImage, ScrollEvent, SharedString,
+    CursorStyle, DragMoveEvent, ExternalPaths, FileDropEvent, ModifiersChangedEvent, ParentElement, PathBuilder, Pixels as GpuiPixels, Point, Render, RenderImage, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea,
     WindowOptions, relative,
 };
@@ -179,6 +179,13 @@ struct Viewer {
     pixel_src: Option<Arc<foxy_core::Pixels>>,
     pixel_job: (u32, u32),
     zoom_hud: Option<Instant>,
+    index_hud: Option<Instant>,
+    copied_hex: Option<(String, Instant)>,
+    leave_studio: Option<Mode>,
+    reader_error: Option<String>,
+    file_drag: bool,
+    alt_held: bool,
+    load_at: Option<Instant>,
     /// What the notices showed and since when.
     notices: [(String, Instant); 2],
     book: Option<ComicBook>,
@@ -223,6 +230,7 @@ struct Viewer {
     crop_drag: Option<(f32, f32)>,
     edit_snapshot: Option<EditStack>,
     lens_maker: String,
+    camera_model: String,
     pixel_mode: bool,
     look_group: String,
     shown: Option<foxy_core::Pixels>,
@@ -247,6 +255,7 @@ struct Viewer {
     combo_open: Option<&'static str>,
     combo_dismiss: Option<&'static str>,
     resize_keep: bool,
+    resize_enhance: bool,
     resize_scrub: Option<(bool, f32, u32)>,
     auto_on: [bool; 3],
     slider_drag: Option<SliderDrag>,
@@ -361,6 +370,13 @@ impl Viewer {
             pixel_src: None,
             pixel_job: (0, 0),
             zoom_hud: None,
+            index_hud: None,
+            copied_hex: None,
+            leave_studio: None,
+            reader_error: None,
+            file_drag: false,
+            alt_held: false,
+            load_at: None,
             notices: [(String::new(), Instant::now()), (String::new(), Instant::now())],
             book: None,
             book_page: 0,
@@ -401,6 +417,7 @@ impl Viewer {
             crop_drag: None,
             edit_snapshot: None,
             lens_maker: String::new(),
+            camera_model: String::new(),
             pixel_mode,
             look_group: String::new(),
             shown: None,
@@ -425,6 +442,7 @@ impl Viewer {
             combo_open: None,
             combo_dismiss: None,
             resize_keep: true,
+            resize_enhance: true,
             resize_scrub: None,
             auto_on: [false; 3],
             slider_drag: None,
@@ -540,6 +558,9 @@ impl Viewer {
         self.folder = scan_folder(&path);
         self.index = index_of(&self.folder, &path).unwrap_or(0);
         self.strip_scroll.scroll_to_item(self.index);
+        if self.folder.len() > 1 {
+            self.index_hud = Some(Instant::now());
+        }
         self.resize_w = doc.pixels.width;
         self.resize_h = doc.pixels.height;
         self.document = Some(doc);
@@ -554,6 +575,7 @@ impl Viewer {
         self.view_rotation = 0;
         self.straighten = 0.0;
         self.lens_maker.clear();
+        self.camera_model.clear();
         self.edit_snapshot = None;
         self.edit_tab = editor::HOME;
         if self.mode == Mode::Edit && self.document.as_ref().is_some_and(|d| d.is_animated()) {
@@ -595,7 +617,14 @@ impl Viewer {
         self.clear_ocr();
         self.gif.release(&mut self.retired);
         self.collage.release(&mut self.retired);
+        foxy_core::vips::release();
         platform::trim_memory();
+    }
+
+    fn drop_retired(&mut self, window: &mut Window) {
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
     }
 
     fn unpark_images(&mut self, cx: &mut Context<Self>) {
@@ -610,6 +639,13 @@ impl Viewer {
     }
 
     fn open_path_async(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            match scan_folder(&path).into_iter().next() {
+                Some(first) => self.open_path_async(first, cx),
+                None => self.error = self.t("La carpeta no tiene imágenes"),
+            }
+            return;
+        }
         if gif_ui::is_video(&path) {
             if !self.tool_open() && self.mode != Mode::Collage {
                 if self.mode != Mode::Gif {
@@ -629,6 +665,7 @@ impl Viewer {
             return;
         }
         self.loading = true;
+        self.load_at = Some(Instant::now());
         self.error.clear();
         self.status = self.t("Abriendo imagen…");
         self.doc_serial = self.doc_serial.wrapping_add(1);
@@ -753,15 +790,24 @@ impl Viewer {
         let mut order: Vec<usize> = (0..folder.len()).collect();
         order.sort_by_key(|i| i.abs_diff(self.index));
         let edge = if self.strip_thumb > 110 { 256 } else { 160 };
+        let parked = self.parked.clone();
         cx.spawn(async move |this, cx| {
             for chunk in order.chunks(12) {
-                let (chunk, files, cache) = (chunk.to_vec(), folder.clone(), thumbs.clone());
+                if parked.load(Ordering::SeqCst) {
+                    break;
+                }
+                let (chunk, files, cache, parked) = (chunk.to_vec(), folder.clone(), thumbs.clone(), parked.clone());
                 let images = cx
                     .background_executor()
-                    .spawn(async move { chunk.into_iter().map(|i| (i, cache.get(&files[i], edge).map(|p| rgba_to_render(&p)))).collect::<Vec<_>>() })
+                    .spawn(async move {
+                        if parked.load(Ordering::SeqCst) {
+                            return Vec::new();
+                        }
+                        chunk.into_iter().map(|i| (i, cache.get(&files[i], edge).map(|p| rgba_to_render(&p)))).collect::<Vec<_>>()
+                    })
                     .await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.thumbs_for != *folder {
+                    if this.parked.load(Ordering::SeqCst) || this.thumbs_for != *folder {
                         return false;
                     }
                     for (i, image) in images {
@@ -1001,7 +1047,7 @@ impl Viewer {
     }
 
     fn dialog_open(&self) -> bool {
-        self.show_settings || self.show_more || self.show_delete || self.show_overwrite || self.unsaved.is_some() || self.batch_kind.is_some()
+        self.show_settings || self.show_more || self.show_delete || self.show_overwrite || self.unsaved.is_some() || self.batch_kind.is_some() || self.leave_studio.is_some() || self.reader_error.is_some()
     }
 
     fn escape(&mut self) {
@@ -1009,6 +1055,14 @@ impl Viewer {
         if self.unsaved.is_some() {
             self.unsaved = None;
             self.pending = None;
+            return;
+        }
+        if self.leave_studio.is_some() {
+            self.leave_studio = None;
+            return;
+        }
+        if self.reader_error.is_some() {
+            self.reader_error = None;
             return;
         }
         if self.dialog_open() || self.show_info || self.show_context {
@@ -1034,6 +1088,10 @@ impl Viewer {
         if (self.mode == Mode::Gif && self.gif_back()) || self.close_reader_sharpen() {
             return;
         }
+        if self.studio_has_work() {
+            self.leave_studio = Some(Mode::View);
+            return;
+        }
         self.leave_mode();
     }
 
@@ -1053,8 +1111,26 @@ impl Viewer {
         }
     }
 
+    fn studio_has_work(&self) -> bool {
+        match self.mode {
+            Mode::Gif => self.gif.has_work(),
+            Mode::Collage => self.collage.has_work(),
+            _ => false,
+        }
+    }
+
+    fn discard_studio(&mut self) {
+        self.gif.release(&mut self.retired);
+        self.collage.release(&mut self.retired);
+    }
+
     fn toggle_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let same = self.mode == mode;
+        if self.studio_has_work() {
+            self.leave_studio = Some(if same { Mode::View } else { mode });
+            cx.notify();
+            return;
+        }
         self.leave_mode();
         cx.notify();
         if same {
@@ -1220,7 +1296,7 @@ impl Viewer {
         self.open_path_async(next_path, cx);
     }
 
-    fn request_close(&mut self) -> bool {
+    fn request_close(&mut self, window: &mut Window) -> bool {
         if self.allow_close {
             return true;
         }
@@ -1236,6 +1312,7 @@ impl Viewer {
         }
         if self.settings.get_bool("window/keepInTray", false) {
             self.park_images();
+            self.drop_retired(window);
             platform::set_tray_visible(true);
             platform::hide_main_window();
             return false;
@@ -1417,6 +1494,24 @@ impl Viewer {
                 wake(hud - at.elapsed().min(hud));
             }
         }
+        if let Some(at) = self.index_hud {
+            if at.elapsed() >= hud {
+                self.index_hud = None;
+            } else {
+                wake(hud - at.elapsed().min(hud));
+            }
+        }
+        if let Some((_, at)) = &self.copied_hex {
+            let life = Duration::from_millis(700);
+            if at.elapsed() >= life {
+                self.copied_hex = None;
+            } else {
+                wake(life - at.elapsed().min(life));
+            }
+        }
+        if self.loading {
+            wake(Duration::from_millis(33));
+        }
         let sticky = self.loading || self.saving || self.mode == Mode::Read || (self.ocr_on && self.ocr_words.is_empty());
         for (k, (text, ms)) in [(&mut self.status, 3000), (&mut self.error, 5000)].into_iter().enumerate() {
             let life = Duration::from_millis(ms);
@@ -1540,6 +1635,8 @@ impl Render for Viewer {
         self.prepare_pixel_preview(cx);
         self.prepare_collage();
         self.prepare_gif(cx);
+        self.prepare_compare(cx);
+        self.prefetch_reader(cx);
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
@@ -1558,7 +1655,24 @@ impl Render for Viewer {
             .bg(rgb(theme.background))
             .text_color(rgb(theme.text))
             .font_family(if theme.skin == "win98" { "Tahoma" } else { "Segoe UI" })
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.file_drag {
+                    this.file_drag = true;
+                    cx.notify();
+                }
+            }))
+            .on_file_drop_exit(cx.listener(|this, _: &FileDropEvent, _, cx| {
+                this.file_drag = false;
+                cx.notify();
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                if this.alt_held != event.modifiers.alt {
+                    this.alt_held = event.modifiers.alt;
+                    cx.notify();
+                }
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.file_drag = false;
                 let paths = paths.paths();
                 match this.mode {
                     Mode::Compare => this.drop_on_compare(paths, window.mouse_position(), cx),
@@ -1677,6 +1791,9 @@ impl Render for Viewer {
             .when(self.unsaved.is_some(), |el| el.child(self.unsaved_dialog(cx)))
             .when(self.show_overwrite, |el| el.child(self.overwrite_dialog(cx)))
             .when(self.show_delete, |el| el.child(self.delete_dialog(cx)))
+            .when(self.leave_studio.is_some(), |el| el.child(self.leave_studio_dialog(cx)))
+            .when(self.reader_error.is_some(), |el| el.child(self.reader_error_dialog(cx)))
+            .when(self.file_drag, |el| el.child(self.drop_hint()))
             .child(self.notice_stack())
     }
 }
@@ -1701,6 +1818,8 @@ impl Viewer {
             .when(!self.status.is_empty() && self.mode != Mode::Read && !self.loading, |el| el.child(hint(self.t(&self.status))))
             .when(self.cropping() && self.crop == (0.0, 0.0, 1.0, 1.0), |el| el.child(hint(self.t("Arrastra sobre la imagen para seleccionar el área a recortar"))))
             .when_some(self.image_rect().filter(|_| viewer && self.zoom_hud.is_some()), |el, r| el.child(hint(format!("{}%", (r.2 / r.4 as f32 * 100.0).round() as i32))))
+            .when(viewer && self.index_hud.is_some() && self.folder.len() > 1, |el| el.child(hint(format!("{} / {}", self.index + 1, self.folder.len()))))
+            .when_some(self.copied_hex.as_ref().filter(|_| viewer), |el, (hex, _)| el.child(hint(hex.clone())))
     }
 
     /// How many optional tools fit in the title bar; the rest go to the "more" menu.
@@ -1752,7 +1871,13 @@ impl Viewer {
                     .px_2()
                     .gap_2()
                     .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                        if event.click_count >= 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
                     .child(img(app_icon()).flex_none().w(px(16.0)).h(px(16.0)))
                     .min_w(px(0.0))
                     .overflow_hidden()
@@ -1881,6 +2006,7 @@ impl Viewer {
             .relative()
             .flex_1()
             .h_full()
+            .when(self.alt_held && self.mode == Mode::View && self.hover_pixel.is_some(), |el| el.cursor(CursorStyle::Crosshair))
             .bg(rgb(theme.background))
             .overflow_hidden()
             .flex()
@@ -1914,6 +2040,7 @@ impl Viewer {
                             hex += &format!("{:02X}", rgba[3]);
                         }
                         let _ = platform::copy_text(&hex);
+                        this.copied_hex = Some((hex, Instant::now()));
                         this.status = this.t("Copiado");
                         cx.notify();
                         return;
@@ -2224,7 +2351,7 @@ impl Viewer {
                     .child(self.note("Ctrl+O")),
             );
         }
-        if self.loading {
+        if self.loading && self.load_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(250)) {
             canvas = canvas.child(self.loading_pill());
         }
         canvas.into_any_element()
@@ -2234,6 +2361,8 @@ impl Viewer {
         let theme = self.theme;
         let radius = if theme.radius == 0.0 { 0.0 } else { 14.0 };
         let label = if self.status.is_empty() { self.t("Abriendo imagen…") } else { self.t(&self.status) };
+        let elapsed = self.load_at.map(|at| at.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let fill = (190.0 * 0.94 * (1.0 - (-elapsed / 1.6).exp())).max(8.0);
         div()
             .absolute()
             .inset_0()
@@ -2264,12 +2393,9 @@ impl Viewer {
                             .child(
                                 div()
                                     .h_full()
-                                    .w(px(72.0))
+                                    .w(px(fill))
                                     .rounded(px(if radius == 0.0 { 0.0 } else { 4.0 }))
-                                    .bg(rgb(theme.accent))
-                                    .with_animation("load-bar", gpui::Animation::new(Duration::from_millis(900)).repeat(), |bar, t| {
-                                        bar.ml(px(t * 118.0))
-                                    }),
+                                    .bg(rgb(theme.accent)),
                             ),
                     ),
             )
@@ -3719,6 +3845,9 @@ impl Viewer {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let trash = self.path.as_ref().is_some_and(|p| platform::goes_to_trash(p));
+        let message = if trash { "«%1» se enviará a la Papelera de reciclaje." } else { "«%1» se eliminará de forma permanente." };
+        let detail = if trash { "Podrás recuperarlo desde la Papelera si cambias de idea." } else { "No podrás recuperarlo: esta unidad no tiene Papelera de reciclaje." };
         div()
             .id("delete")
             .occlude()
@@ -3743,8 +3872,8 @@ impl Viewer {
                     .flex_col()
                     .gap_3()
                     .child(div().text_lg().child(self.t("¿Eliminar este archivo?")))
-                    .child(div().child(self.t("«%1» se enviará a la Papelera de reciclaje.").replace("%1", &name)))
-                    .child(self.note(self.t("Podrás recuperarlo desde la Papelera si cambias de idea.")))
+                    .child(div().child(self.t(message).replace("%1", &name)))
+                    .child(self.note(self.t(detail)))
                     .child(
                         div()
                             .flex()
@@ -3760,6 +3889,140 @@ impl Viewer {
                                 cx.notify();
                             })),
                     ),
+            )
+    }
+
+    fn leave_studio_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id("leave-studio")
+            .occlude()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000088))
+            .child(
+                div()
+                    .w(px(400.0))
+                    .p_4()
+                    .text_sm()
+                    .rounded(px(theme.radius))
+                    .bg(rgb(theme.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_lg().child(self.t("¿Salir sin guardar?")))
+                    .child(div().child(self.t("Lo que armaste en este estudio se va a descartar.")))
+                    .child(self.note(self.t("Si quieres conservarlo, vuelve y usa «Guardar como…».")))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.action_btn(cx, "Salir sin guardar", |this, cx| {
+                                let next = this.leave_studio.take().unwrap_or(Mode::View);
+                                this.discard_studio();
+                                this.leave_mode();
+                                this.toggle_mode(next, cx);
+                                cx.notify();
+                            }))
+                            .child(self.action_btn(cx, "Seguir aquí", |this, cx| {
+                                this.leave_studio = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn reader_error_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let message = self.reader_error.clone().unwrap_or_default();
+        div()
+            .id("reader-error")
+            .occlude()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000088))
+            .child(
+                div()
+                    .w(px(400.0))
+                    .p_4()
+                    .text_sm()
+                    .rounded(px(theme.radius))
+                    .bg(rgb(theme.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_lg().child(self.t("No se pudo abrir para leer")))
+                    .child(div().child(message))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.action_btn(cx, "Aceptar", |this, cx| {
+                                this.reader_error = None;
+                                cx.notify();
+                            }))
+                            .child(self.action_btn(cx, "Cerrar", |this, cx| {
+                                this.reader_error = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn drop_hint(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let (icon_name, text) = match self.mode {
+            Mode::Read => ("book", "Suelta el cómic para abrirlo"),
+            Mode::Gif => ("film", "Suelta las imágenes o el vídeo para añadirlos"),
+            Mode::Collage => ("open", "Suelta las fotos para añadirlas al collage"),
+            Mode::Compare => ("open", "Suelta una imagen aquí"),
+            _ => ("open", "Suelta una imagen aquí"),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset(px(6.0))
+                    .rounded(px(if theme.radius == 0.0 { 0.0 } else { 14.0 }))
+                    .border_2()
+                    .border_color(rgb(theme.accent))
+                    .bg(gpui::rgba((theme.accent << 8) | 0x1a)),
+            )
+            .child(
+                div()
+                    .px(px(28.0))
+                    .py(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(if theme.radius == 0.0 { 0.0 } else { 16.0 }))
+                    .bg(rgb(theme.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(theme.accent))
+                    .child(icon(icon_name, 40.0, theme.accent))
+                    .child(div().text_base().child(self.t(text))),
             )
     }
 
@@ -3825,6 +4088,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
     let open = args.iter().find(|a| !a.starts_with("--")).map(|a| std::path::absolute(a).unwrap_or_else(|_| PathBuf::from(a)));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
     let hidden = flag("--background") && boot.get_bool("window/startMinimized", true) && boot.get_bool("window/keepInTray", false);
     if !flag("--new-window") && boot.get_bool("window/singleInstance", true) && !platform::claim_single_instance() {
         if !hidden {
@@ -3885,7 +4153,7 @@ fn main() {
                                 this.settings.set("window/width", f32::from(bounds.size.width).round() as i32);
                                 this.settings.set("window/height", f32::from(bounds.size.height).round() as i32);
                                 let _ = this.settings.save();
-                                let close = this.request_close();
+                                let close = this.request_close(window);
                                 cx.notify();
                                 close
                             })
@@ -3951,8 +4219,8 @@ fn spread(left: &foxy_core::Pixels, right: &foxy_core::Pixels) -> foxy_core::Pix
     let h = left.height.max(right.height).max(1);
     let lw = ((left.width as f32) * (h as f32) / left.height.max(1) as f32).round() as u32;
     let rw = ((right.width as f32) * (h as f32) / right.height.max(1) as f32).round() as u32;
-    let left = foxy_core::resample::resize(left, lw.max(1), h, false);
-    let right = foxy_core::resample::resize(right, rw.max(1), h, false);
+    let left = foxy_core::resample::resize_with(left, lw.max(1), h, false, false);
+    let right = foxy_core::resample::resize_with(right, rw.max(1), h, false, false);
     let mut out = foxy_core::Pixels::blank(left.width + right.width, h);
     paste(&mut out, &left, 0, 0);
     paste(&mut out, &right, left.width, 0);

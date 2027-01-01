@@ -17,6 +17,11 @@ pub struct Reader {
     scroll: (f32, f32),
     wheel_at: Option<Instant>,
     drag: Option<(f32, f32, f32, f32, bool)>,
+    cache: HashMap<PathBuf, Arc<foxy_core::Pixels>>,
+    side: u32,
+    want_page: bool,
+    page_job: u32,
+    page_loading: u32,
     /// The viewer's document and status, put back on leaving.
     behind: Option<(Option<ImageDocument>, String)>,
 }
@@ -65,7 +70,7 @@ impl Viewer {
         if !ComicBook::is_book_file(path) {
             match ComicBook::open(path, root) {
                 Ok(book) => self.enter_reader(path, book),
-                Err(err) => self.error = err,
+                Err(err) => self.reader_error = Some(err),
             }
             return;
         }
@@ -79,6 +84,7 @@ impl Viewer {
         }
         let before = if self.loading { String::new() } else { self.status.clone() };
         self.loading = true;
+        self.load_at = Some(Instant::now());
         self.error.clear();
         self.status = self.t("Cargando…");
         let path = path.to_path_buf();
@@ -125,7 +131,7 @@ impl Viewer {
                     }
                     Err(err) => {
                         let _ = std::fs::remove_dir_all(&cache);
-                        this.error = err;
+                        this.reader_error = Some(err);
                     }
                 }
                 cx.notify();
@@ -234,34 +240,147 @@ impl Viewer {
     }
 
     pub fn show_book_page(&mut self) {
+        let side = self.reader_side();
+        if self.reader.side != side {
+            self.reader.cache.clear();
+            self.reader.side = side;
+        }
+        if self.paint_cached_spread() {
+            self.reader.want_page = false;
+            return;
+        }
+        self.reader.want_page = true;
+        self.reader.page_job = self.reader.page_job.wrapping_add(1);
+    }
+
+    fn spread_files(&self) -> Option<(usize, PathBuf, Option<PathBuf>)> {
         let (first, count) = self.current_spread();
-        let Some(book) = &self.book else { return };
-        let Some(file) = book.page_file(first) else { return };
-        let doc = match decode_path(file, Some(4096)) {
-            Ok(doc) => doc,
-            Err(err) => {
-                self.error = err.to_string();
-                return;
-            }
-        };
+        let book = self.book.as_ref()?;
+        let file = book.page_file(first).map(Path::to_path_buf)?;
+        let other = (count == 2).then(|| book.page_file(first + 1).map(Path::to_path_buf)).flatten();
+        Some((first, file, other))
+    }
+
+    fn paint_cached_spread(&mut self) -> bool {
+        let Some((first, file, other)) = self.spread_files() else { return false };
+        let Some(doc) = self.reader.cache.get(&file).cloned() else { return false };
+        if other.as_ref().is_some_and(|f| !self.reader.cache.contains_key(f)) {
+            return false;
+        }
         let sharpen = self.reader_sharpen;
         let prep = |p: &foxy_core::Pixels| if sharpen > 0 { apply_cas(p, sharpen as f32 / 100.0) } else { p.clone() };
-        let mut pixels = prep(&doc.pixels);
-        if count == 2 {
-            if let Some(Ok(other)) = book.page_file(first + 1).map(|f| decode_path(f, Some(4096))) {
-                let second = prep(&other.pixels);
-                pixels = if self.book_rtl { spread(&second, &pixels) } else { spread(&pixels, &second) };
-            }
+        let mut pixels = prep(&doc);
+        if let Some(second) = other.as_ref().and_then(|f| self.reader.cache.get(f)).map(|p| prep(p)) {
+            pixels = if self.book_rtl { spread(&second, &pixels) } else { spread(&pixels, &second) };
         }
         let old = self.preview.replace(rgba_to_render(&pixels));
         self.retire(old);
         self.shown = Some(pixels);
-        self.document = Some(doc);
         self.reset_reader_scroll();
         if !self.reader.key.is_empty() {
             self.settings.set(&self.reader.key, first);
             let _ = self.settings.save();
         }
+        true
+    }
+
+    fn reader_side(&self) -> u32 {
+        let (_, _, w, h) = self.canvas_box();
+        (w.max(h) * 2.0).round().clamp(800.0, 4096.0) as u32
+    }
+
+    pub fn prefetch_reader(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::Read {
+            return;
+        }
+        if self.book.is_none() {
+            return;
+        }
+        let side = self.reader_side();
+        if self.reader.want_page {
+            let files: Vec<PathBuf> = self.spread_files().into_iter().flat_map(|(_, file, other)| std::iter::once(file).chain(other)).filter(|p| !self.reader.cache.contains_key(p)).collect();
+            if files.is_empty() {
+                if self.paint_cached_spread() {
+                    self.reader.want_page = false;
+                }
+            } else if self.reader.page_loading != self.reader.page_job {
+                self.reader.page_loading = self.reader.page_job;
+                let job = self.reader.page_job;
+                let serial = self.doc_serial;
+                let spread = self.reader.spread;
+                cx.spawn(async move |this, cx| {
+                    let loaded = cx.background_executor().spawn(async move {
+                        files.into_iter().map(|file| {
+                            let pixels = decode_path(&file, Some(side)).map(|d| d.pixels.resized_max(side)).map_err(|e| e.to_string());
+                            (file, pixels)
+                        }).collect::<Vec<_>>()
+                    }).await;
+                    this.update(cx, |this, cx| {
+                        if this.reader.page_loading == job {
+                            this.reader.page_loading = 0;
+                        }
+                        if this.doc_serial != serial || this.mode != Mode::Read || this.reader.page_job != job || this.reader.spread != spread {
+                            return;
+                        }
+                        for (file, pixels) in loaded {
+                            match pixels {
+                                Ok(pixels) => {
+                                    this.reader.cache.insert(file, Arc::new(pixels));
+                                }
+                                Err(err) => {
+                                    this.error = err;
+                                    this.reader.want_page = false;
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                        }
+                        if this.paint_cached_spread() {
+                            this.reader.want_page = false;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        let mut pages = Vec::new();
+        for s in [self.reader.spread + 1, self.reader.spread + 2, self.reader.spread.wrapping_sub(1)] {
+            if let Some(&(first, count)) = self.reader.spreads.get(s) {
+                pages.extend(first..first + count);
+            }
+        }
+        let files: Vec<PathBuf> = pages.into_iter().filter_map(|i| self.book.as_ref().and_then(|book| book.page_file(i).map(Path::to_path_buf))).filter(|p| !self.reader.cache.contains_key(p)).collect();
+        if files.is_empty() {
+            return;
+        }
+        let serial = self.doc_serial;
+        cx.spawn(async move |this, cx| {
+            let loaded = cx.background_executor().spawn(async move {
+                files.into_iter().filter_map(|file| decode_path(&file, Some(side)).ok().map(|d| (file, d.pixels.resized_max(side)))).collect::<Vec<_>>()
+            }).await;
+            this.update(cx, |this, cx| {
+                if this.doc_serial != serial || this.mode != Mode::Read {
+                    return;
+                }
+                for (file, pixels) in loaded {
+                    this.reader.cache.insert(file, Arc::new(pixels));
+                }
+                if this.reader.cache.len() > 12 {
+                    let mut keep: Vec<PathBuf> = this.spread_files().into_iter().flat_map(|(_, file, other)| std::iter::once(file).chain(other)).collect();
+                    let extra: Vec<PathBuf> = this.reader.cache.keys().filter(|k| !keep.contains(k)).take(12usize.saturating_sub(keep.len())).cloned().collect();
+                    keep.extend(extra);
+                    this.reader.cache.retain(|k, _| keep.contains(k));
+                }
+                if this.reader.want_page && this.paint_cached_spread() {
+                    this.reader.want_page = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// (spread width, spread height, view width, view height)

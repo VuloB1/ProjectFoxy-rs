@@ -1,4 +1,5 @@
 use crate::pixels::Pixels;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,18 +27,52 @@ pub struct TcaCalib {
 #[derive(Clone, Debug)]
 pub struct VigCalib {
     pub focal: f64,
+    pub aperture: f64,
+    pub distance: f64,
     pub k1: f64,
     pub k2: f64,
     pub k3: f64,
 }
 
 #[derive(Clone, Debug)]
-pub struct LensProfile {
-    pub maker: String,
-    pub model: String,
+pub struct CalibSet {
+    pub crop: f64,
     pub dist: Vec<DistCalib>,
     pub tca: Vec<TcaCalib>,
     pub vig: Vec<VigCalib>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LensProfile {
+    pub maker: String,
+    pub model: String,
+    pub crop: f64,
+    pub aspect: f64,
+    pub mounts: Vec<String>,
+    pub kind: String,
+    pub dist: Vec<DistCalib>,
+    pub tca: Vec<TcaCalib>,
+    pub vig: Vec<VigCalib>,
+    pub sets: Vec<CalibSet>,
+}
+
+#[derive(Clone, Debug)]
+struct Camera {
+    maker: String,
+    model: String,
+    variant: String,
+    mount: String,
+    crop: f64,
+}
+
+impl Camera {
+    fn shown(&self) -> String {
+        if self.variant.is_empty() {
+            self.model.clone()
+        } else {
+            format!("{} ({})", self.model, self.variant)
+        }
+    }
 }
 
 pub fn database_dirs() -> Vec<PathBuf> {
@@ -75,6 +110,163 @@ fn profiles() -> &'static Vec<LensProfile> {
     })
 }
 
+fn cameras() -> &'static Vec<Camera> {
+    static CAMERAS: OnceLock<Vec<Camera>> = OnceLock::new();
+    CAMERAS.get_or_init(|| {
+        let mut out = Vec::new();
+        for dir in database_dirs() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("xml") {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(&path) {
+                    parse_cameras(&text, &mut out);
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+        out
+    })
+}
+
+fn parse_cameras(text: &str, out: &mut Vec<Camera>) {
+    for block in text.split("<camera>").skip(1) {
+        let maker = tag(block, "maker").unwrap_or_default();
+        let model = tag(block, "model").unwrap_or_default();
+        let variant = tag(block, "variant").unwrap_or_default();
+        let mount = tag(block, "mount").unwrap_or_default();
+        let crop = tag(block, "cropfactor").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        if !model.is_empty() && crop > 0.0 {
+            out.push(Camera { maker, model, variant, mount, crop });
+        }
+    }
+}
+
+fn mount_compat() -> &'static HashMap<String, Vec<String>> {
+    static COMPAT: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
+    COMPAT.get_or_init(|| {
+        let mut out = HashMap::new();
+        for dir in database_dirs() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("xml") {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(&path) {
+                    parse_mounts(&text, &mut out);
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+        out
+    })
+}
+
+fn parse_mounts(text: &str, out: &mut HashMap<String, Vec<String>>) {
+    for block in text.split("<mount>").skip(1) {
+        let Some(name) = tag(block, "name") else { continue };
+        let entry = out.entry(name).or_default();
+        for compat in all_tags(block, "compat") {
+            if !entry.contains(&compat) {
+                entry.push(compat);
+            }
+        }
+    }
+}
+
+fn mounts_fit(camera_mount: &str, lens_mount: &str) -> bool {
+    if camera_mount.is_empty() || camera_mount == lens_mount {
+        return true;
+    }
+    let compat = mount_compat();
+    if compat.get(camera_mount).is_some_and(|list| list.iter().any(|m| m == lens_mount)) {
+        return true;
+    }
+    lens_mount != "Generic" && compat.get(lens_mount).is_some_and(|list| list.iter().any(|m| m == camera_mount))
+}
+
+fn lens_fits(profile: &LensProfile, camera_mount: &str) -> bool {
+    camera_mount.is_empty() || profile.mounts.iter().any(|m| mounts_fit(camera_mount, m))
+}
+
+fn normalized(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+fn guess_camera(make: &str, model: &str) -> Option<&'static Camera> {
+    let mk = normalized(make);
+    let md = normalized(model);
+    if md.is_empty() {
+        return None;
+    }
+    let mut best = None;
+    let mut best_score = 0;
+    for camera in cameras() {
+        let m1 = normalized(&camera.model);
+        let k1 = normalized(&camera.maker);
+        let mut score = 0;
+        if md == m1 {
+            score = 100;
+        } else if !mk.is_empty() && (md == format!("{k1}{m1}")) {
+            score = 95;
+        } else if !mk.is_empty() && (mk.contains(&k1) || k1.contains(&mk)) && (md.ends_with(&m1) || m1.ends_with(&md)) {
+            score = 60 + m1.len().min(20) as i32;
+        }
+        if score > best_score {
+            best_score = score;
+            best = Some(camera);
+        }
+    }
+    if best_score >= 60 { best } else { None }
+}
+
+pub fn guess_crop(make: &str, model: &str) -> Option<f64> {
+    guess_camera(make, model).map(|camera| camera.crop)
+}
+
+pub fn guess_mount(make: &str, model: &str) -> String {
+    guess_camera(make, model).map(|camera| camera.mount.clone()).unwrap_or_default()
+}
+
+pub fn guess_camera_labels(make: &str, model: &str) -> Option<(String, String, f64, String)> {
+    guess_camera(make, model).map(|camera| (camera.maker.clone(), camera.shown(), camera.crop, camera.mount.clone()))
+}
+
+pub fn camera_makers() -> Vec<String> {
+    let mut names: Vec<String> = cameras().iter().map(|c| c.maker.clone()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub fn camera_models(maker: &str) -> Vec<String> {
+    let mut names: Vec<String> = cameras().iter().filter(|c| c.maker == maker).map(Camera::shown).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub fn camera_info(maker: &str, model: &str) -> Option<(f64, String)> {
+    cameras().iter().find(|c| c.maker == maker && c.shown() == model).map(|c| (c.crop, c.mount.clone()))
+}
+
+fn aspect_of(block: &str) -> f64 {
+    let Some(text) = tag(block, "aspect-ratio") else { return 1.5 };
+    if let Some((a, b)) = text.split_once(':') {
+        let ratio = a.trim().parse::<f64>().unwrap_or(0.0) / b.trim().parse::<f64>().unwrap_or(1.0).max(0.1);
+        if ratio > 0.1 { ratio } else { 1.5 }
+    } else {
+        text.parse().ok().filter(|r| *r > 0.1).unwrap_or(1.5)
+    }
+}
+
 fn parse_file(text: &str, out: &mut Vec<LensProfile>) {
     for block in text.split("<lens>").skip(1) {
         let maker = tag(block, "maker").unwrap_or_default();
@@ -82,12 +274,38 @@ fn parse_file(text: &str, out: &mut Vec<LensProfile>) {
         if model.is_empty() {
             continue;
         }
+        let crop = tag(block, "cropfactor").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let mounts = all_tags(block, "mount");
+        let kind = tag(block, "type").unwrap_or_default();
+        let dist = parse_dist(block);
+        let tca = parse_tca(block);
+        let vig = parse_vig(block);
+        let set = CalibSet { crop, dist: dist.clone(), tca: tca.clone(), vig: vig.clone() };
+        if let Some(known) = out.iter_mut().find(|p| p.maker == maker && p.model == model) {
+            known.dist.extend(dist);
+            known.tca.extend(tca);
+            known.vig.extend(vig);
+            for mount in mounts {
+                if !known.mounts.contains(&mount) {
+                    known.mounts.push(mount);
+                }
+            }
+            if !set.dist.is_empty() || !set.tca.is_empty() || !set.vig.is_empty() {
+                known.sets.push(set);
+            }
+            continue;
+        }
         out.push(LensProfile {
             maker,
             model,
-            dist: parse_dist(block),
-            tca: parse_tca(block),
-            vig: parse_vig(block),
+            crop,
+            aspect: aspect_of(block),
+            mounts,
+            kind,
+            dist,
+            tca,
+            vig,
+            sets: if set.dist.is_empty() && set.tca.is_empty() && set.vig.is_empty() { Vec::new() } else { vec![set] },
         });
     }
 }
@@ -135,8 +353,13 @@ fn parse_tca(block: &str) -> Vec<TcaCalib> {
 fn parse_vig(block: &str) -> Vec<VigCalib> {
     let mut out = Vec::new();
     for tag in tags(block, "vignetting") {
+        if attr_str(&tag, "model") != "pa" && !attr_str(&tag, "model").is_empty() {
+            continue;
+        }
         out.push(VigCalib {
             focal: attr(&tag, "focal"),
+            aperture: attr(&tag, "aperture"),
+            distance: attr_or(&tag, "distance", 1000.0),
             k1: attr(&tag, "k1"),
             k2: attr(&tag, "k2"),
             k3: attr(&tag, "k3"),
@@ -159,11 +382,21 @@ fn tags(block: &str, name: &str) -> Vec<String> {
 }
 
 fn tag(block: &str, name: &str) -> Option<String> {
+    all_tags(block, name).into_iter().next()
+}
+
+fn all_tags(block: &str, name: &str) -> Vec<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
-    let start = block.find(&open)? + open.len();
-    let end = block[start..].find(&close)? + start;
-    Some(block[start..end].trim().to_string())
+    let mut out = Vec::new();
+    let mut rest = block;
+    while let Some(start) = rest.find(&open) {
+        let from = start + open.len();
+        let Some(end) = rest[from..].find(&close) else { break };
+        out.push(rest[from..from + end].trim().to_string());
+        rest = &rest[from + end + close.len()..];
+    }
+    out
 }
 
 fn attr_str(slice: &str, name: &str) -> String {
@@ -194,10 +427,22 @@ pub fn lens_makers() -> Vec<String> {
     names
 }
 
-pub fn lens_models(maker: &str) -> Vec<String> {
+pub fn lens_models(maker: &str, mount: &str) -> Vec<String> {
+    lens_models_matching(maker, mount, "")
+}
+
+pub fn lens_models_matching(maker: &str, mount: &str, filter: &str) -> Vec<String> {
+    let words: Vec<String> = filter.to_lowercase().split_whitespace().map(String::from).collect();
     let mut names: Vec<String> = profiles()
         .iter()
-        .filter(|p| maker.is_empty() || p.maker.eq_ignore_ascii_case(maker))
+        .filter(|p| (maker.is_empty() || p.maker.eq_ignore_ascii_case(maker)) && lens_fits(p, mount))
+        .filter(|p| {
+            if words.is_empty() {
+                return true;
+            }
+            let hay = format!("{} {}", p.maker, p.model).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
         .map(|p| p.model.clone())
         .collect();
     names.sort();
@@ -225,16 +470,22 @@ pub fn lens_choices(make: &str) -> Vec<String> {
 }
 
 pub fn find_lens(query: &str) -> Option<LensProfile> {
+    find_lens_for(query, "")
+}
+
+pub fn find_lens_for(query: &str, mount: &str) -> Option<LensProfile> {
     let q = query.to_ascii_lowercase();
     if q.is_empty() {
         return None;
     }
-    let all = profiles();
+    let all: Vec<&LensProfile> = profiles().iter().filter(|p| lens_fits(p, mount)).collect();
     all.iter()
+        .copied()
         .find(|p| p.model.eq_ignore_ascii_case(query))
-        .or_else(|| all.iter().find(|p| p.model.to_ascii_lowercase().contains(&q)))
+        .or_else(|| all.iter().copied().find(|p| p.model.to_ascii_lowercase().contains(&q)))
         .or_else(|| {
             all.iter()
+                .copied()
                 .filter(|p| !p.model.is_empty() && q.contains(&p.model.to_ascii_lowercase()))
                 .max_by_key(|p| p.model.len())
         })
@@ -251,43 +502,164 @@ pub fn focal_mm(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn nearest_dist(profile: &LensProfile, focal: f64) -> Option<&DistCalib> {
-    profile.dist.iter().min_by(|a, b| {
-        (a.focal - focal).abs().partial_cmp(&(b.focal - focal).abs()).unwrap()
+fn spline(y1: f64, y2: f64, y3: f64, y4: f64, t: f64) -> f64 {
+    let tg2 = if y1.is_infinite() { y3 - y2 } else { (y3 - y1) * 0.5 };
+    let tg3 = if y4.is_infinite() { y3 - y2 } else { (y4 - y2) * 0.5 };
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * y2 + (t3 - 2.0 * t2 + t) * tg2 + (-2.0 * t3 + 3.0 * t2) * y3 + (t3 - t2) * tg3
+}
+
+fn around<'a, T>(points: &'a [T], focal: f64, at: impl Fn(&T) -> f64) -> (Option<&'a T>, Option<&'a T>, Option<&'a T>, Option<&'a T>, Option<&'a T>) {
+    let mut sorted: Vec<&T> = points.iter().collect();
+    sorted.sort_by(|a, b| at(a).partial_cmp(&at(b)).unwrap_or(std::cmp::Ordering::Equal));
+    if let Some(exact) = sorted.iter().copied().find(|p| (at(p) - focal).abs() < 1e-6) {
+        return (None, None, None, None, Some(exact));
+    }
+    let below = sorted.iter().rposition(|p| at(p) < focal);
+    let above = sorted.iter().position(|p| at(p) > focal);
+    (
+        below.and_then(|i| i.checked_sub(1)).map(|i| sorted[i]),
+        below.map(|i| sorted[i]),
+        above.map(|i| sorted[i]),
+        above.and_then(|i| sorted.get(i + 1).copied()),
+        None,
+    )
+}
+
+fn mix_focal(below2: Option<f64>, below1: f64, above1: f64, above2: Option<f64>, focal: f64, f1: f64, f2: f64) -> f64 {
+    let t = (focal - f1) / (f2 - f1);
+    spline(below2.unwrap_or(f64::INFINITY), below1, above1, above2.unwrap_or(f64::INFINITY), t)
+}
+
+fn pick_set<'a>(sets: &'a [CalibSet], camera_crop: f64, has: impl Fn(&CalibSet) -> bool) -> Option<&'a CalibSet> {
+    let camera_crop = if camera_crop > 0.0 { camera_crop } else { 1.0 };
+    let mut best = None;
+    let mut best_ratio = 1e6;
+    for set in sets.iter().filter(|s| has(s)) {
+        let ratio = camera_crop / set.crop.max(0.01);
+        if ratio >= 0.96 && ratio < best_ratio {
+            best_ratio = ratio;
+            best = Some(set);
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    sets.iter().filter(|s| has(s)).min_by(|a, b| {
+        (camera_crop / a.crop.max(0.01)).ln().abs().partial_cmp(&(camera_crop / b.crop.max(0.01)).ln().abs()).unwrap_or(std::cmp::Ordering::Equal)
     })
 }
 
-fn nearest_tca(profile: &LensProfile, focal: f64) -> Option<&TcaCalib> {
-    profile.tca.iter().min_by(|a, b| {
-        (a.focal - focal).abs().partial_cmp(&(b.focal - focal).abs()).unwrap()
-    })
+fn interp_dist(profile: &LensProfile, focal: f64) -> Option<(i32, f64, f64, f64)> {
+    let model = profile.dist.first()?.model;
+    let pts: Vec<&DistCalib> = profile.dist.iter().filter(|d| d.model == model).collect();
+    let owned: Vec<DistCalib> = pts.iter().map(|d| (*d).clone()).collect();
+    let (b2, b1, a1, a2, exact) = around(&owned, focal, |d| d.focal);
+    if let Some(d) = exact {
+        return Some((d.model, d.a, d.b, d.c));
+    }
+    match (b1, a1) {
+        (Some(lo), Some(hi)) => {
+            let term = |get: fn(&DistCalib) -> f64| mix_focal(b2.map(|d| get(d) * d.focal), get(lo) * lo.focal, get(hi) * hi.focal, a2.map(|d| get(d) * d.focal), focal, lo.focal, hi.focal) / focal;
+            Some((model, term(|d| d.a), term(|d| d.b), term(|d| d.c)))
+        }
+        (Some(one), None) | (None, Some(one)) => Some((one.model, one.a, one.b, one.c)),
+        _ => None,
+    }
 }
 
-fn nearest_vig(profile: &LensProfile, focal: f64) -> Option<&VigCalib> {
-    profile.vig.iter().min_by(|a, b| {
-        (a.focal - focal).abs().partial_cmp(&(b.focal - focal).abs()).unwrap()
-    })
+fn interp_tca(profile: &LensProfile, focal: f64) -> Option<[f64; 6]> {
+    let (b2, b1, a1, a2, exact) = around(&profile.tca, focal, |d| d.focal);
+    if let Some(t) = exact {
+        return Some([t.vr, t.vb, t.cr, t.cb, t.br, t.bb]);
+    }
+    match (b1, a1) {
+        (Some(lo), Some(hi)) => {
+            let plain = |get: fn(&TcaCalib) -> f64| mix_focal(b2.map(get), get(lo), get(hi), a2.map(get), focal, lo.focal, hi.focal);
+            let scaled = |get: fn(&TcaCalib) -> f64| mix_focal(b2.map(|d| get(d) * d.focal), get(lo) * lo.focal, get(hi) * hi.focal, a2.map(|d| get(d) * d.focal), focal, lo.focal, hi.focal) / focal;
+            Some([plain(|d| d.vr), plain(|d| d.vb), scaled(|d| d.cr), scaled(|d| d.cb), scaled(|d| d.br), scaled(|d| d.bb)])
+        }
+        (Some(one), None) | (None, Some(one)) => Some([one.vr, one.vb, one.cr, one.cb, one.br, one.bb]),
+        _ => None,
+    }
 }
 
-pub fn profile_values(profile: &LensProfile, focal: f64, amount: f64) -> Vec<f64> {
-    let dist = nearest_dist(profile, focal);
-    let tca = nearest_tca(profile, focal);
-    let vig = nearest_vig(profile, focal);
+fn interp_vig(profile: &LensProfile, focal: f64, aperture: f64) -> Option<[f64; 3]> {
+    if profile.vig.is_empty() {
+        return None;
+    }
+    let aperture = if aperture > 0.0 { aperture } else { 5.6 };
+    let lo = profile.vig.iter().map(|v| v.focal).fold(f64::MAX, f64::min);
+    let hi = profile.vig.iter().map(|v| v.focal).fold(0.0, f64::max);
+    let df = hi - lo;
+    let mut k = [0.0; 3];
+    let mut weight = 0.0;
+    let mut nearest = f64::MAX;
+    for v in &profile.vig {
+        let mut f1 = focal - lo;
+        let mut f2 = v.focal - lo;
+        if df != 0.0 {
+            f1 /= df;
+            f2 /= df;
+        }
+        let a1 = 4.0 / aperture;
+        let a2 = 4.0 / if v.aperture > 0.0 { v.aperture } else { 1.0 };
+        let d1 = 0.1 / 1000.0;
+        let d2 = 0.1 / if v.distance > 0.0 { v.distance } else { 1000.0 };
+        let dist = ((f2 - f1).powi(2) + (a2 - a1).powi(2) + (d2 - d1).powi(2)).sqrt();
+        if dist < 0.0001 {
+            return Some([v.k1, v.k2, v.k3]);
+        }
+        nearest = nearest.min(dist);
+        let w = (1.0 / dist.powf(3.5)).abs();
+        k[0] += w * v.k1;
+        k[1] += w * v.k2;
+        k[2] += w * v.k3;
+        weight += w;
+    }
+    (nearest <= 1.0 && weight > 0.0).then_some([k[0] / weight, k[1] / weight, k[2] / weight])
+}
+
+pub fn calibrated_on_other_sensor(profile: &LensProfile, camera_crop: f64) -> bool {
+    let camera_crop = if camera_crop > 0.0 { camera_crop } else { return false };
+    let Some(set) = pick_set(&profile.sets, camera_crop, |s| !s.dist.is_empty()) else { return false };
+    camera_crop / set.crop.max(0.01) < 0.96
+}
+
+pub fn profile_values(profile: &LensProfile, focal: f64, aperture: f64, camera_crop: f64, amount: f64) -> Vec<f64> {
+    let camera_crop = if camera_crop > 0.0 { camera_crop } else { profile.crop.max(1.0) };
+    let dist_set = pick_set(&profile.sets, camera_crop, |s| !s.dist.is_empty());
+    let tca_set = pick_set(&profile.sets, camera_crop, |s| !s.tca.is_empty());
+    let vig_set = pick_set(&profile.sets, camera_crop, |s| !s.vig.is_empty());
+    let dist_src = dist_set.map(|s| LensProfile { dist: s.dist.clone(), tca: Vec::new(), vig: Vec::new(), sets: Vec::new(), ..profile.clone() });
+    let tca_src = tca_set.map(|s| LensProfile { tca: s.tca.clone(), dist: Vec::new(), vig: Vec::new(), sets: Vec::new(), ..profile.clone() });
+    let vig_src = vig_set.map(|s| LensProfile { vig: s.vig.clone(), dist: Vec::new(), tca: Vec::new(), sets: Vec::new(), ..profile.clone() });
+    let dist = if profile.dist.is_empty() { None } else { interp_dist(dist_src.as_ref().unwrap_or(profile), focal) };
+    let tca = if profile.tca.is_empty() { None } else { interp_tca(tca_src.as_ref().unwrap_or(profile), focal) };
+    let vig = if profile.vig.is_empty() { None } else { interp_vig(vig_src.as_ref().unwrap_or(profile), focal, aperture) };
+    let scale_dist = dist_set.map(|s| s.crop / camera_crop).unwrap_or(1.0);
+    let scale_tca = tca_set.map(|s| s.crop / camera_crop).unwrap_or(scale_dist);
+    let scale_vig = vig_set.map(|s| s.crop / camera_crop).unwrap_or(scale_dist);
+    let dist_scale = if scale_dist > 0.0 { scale_dist } else { 1.0 };
+    let sigma_t = (if tca.is_some() { scale_tca } else { dist_scale }) / dist_scale;
+    let hug = profile.aspect.max(0.1).hypot(1.0);
+    let kr = dist_scale * hug;
+    let rho_v = (if vig.is_some() { scale_vig } else { kr }) / kr;
     vec![
-        dist.map(|d| d.model as f64).unwrap_or(0.0),
-        dist.map(|d| d.a).unwrap_or(0.0),
-        dist.map(|d| d.b).unwrap_or(0.0),
-        dist.map(|d| d.c).unwrap_or(0.0),
-        tca.map(|t| t.vr).unwrap_or(1.0),
-        tca.map(|t| t.vb).unwrap_or(1.0),
-        tca.map(|t| t.cr).unwrap_or(0.0),
-        tca.map(|t| t.cb).unwrap_or(0.0),
-        tca.map(|t| t.br).unwrap_or(0.0),
-        tca.map(|t| t.bb).unwrap_or(0.0),
-        vig.map(|v| v.k1).unwrap_or(0.0),
-        vig.map(|v| v.k2).unwrap_or(0.0),
-        vig.map(|v| v.k3).unwrap_or(0.0),
-        1.4,
+        dist.map(|d| d.0 as f64).unwrap_or(0.0),
+        dist.map(|d| d.1).unwrap_or(0.0),
+        dist.map(|d| d.2).unwrap_or(0.0),
+        dist.map(|d| d.3).unwrap_or(0.0),
+        tca.map(|t| t[0]).unwrap_or(1.0),
+        tca.map(|t| t[1]).unwrap_or(1.0),
+        tca.map(|t| t[2] * sigma_t).unwrap_or(0.0),
+        tca.map(|t| t[3] * sigma_t).unwrap_or(0.0),
+        tca.map(|t| t[4] * sigma_t * sigma_t).unwrap_or(0.0),
+        tca.map(|t| t[5] * sigma_t * sigma_t).unwrap_or(0.0),
+        vig.map(|v| v[0] * rho_v * rho_v).unwrap_or(0.0),
+        vig.map(|v| v[1] * rho_v.powi(4)).unwrap_or(0.0),
+        vig.map(|v| v[2] * rho_v.powi(6)).unwrap_or(0.0),
+        kr,
         if dist.is_some() { 1.0 } else { 0.0 },
         amount.clamp(0.0, 1.0) * 100.0,
     ]
@@ -319,7 +691,7 @@ pub fn apply_manual(source: &Pixels, distortion: f64, vignette: f64, chromatic: 
 }
 
 pub fn apply_profile(source: &Pixels, profile: &LensProfile, focal: f64, amount: f64) -> Pixels {
-    apply_values(source, &profile_values(profile, focal, amount))
+    apply_values(source, &profile_values(profile, focal, 5.6, profile.crop, amount))
 }
 
 pub fn apply_values(source: &Pixels, values: &[f64]) -> Pixels {
@@ -540,10 +912,17 @@ mod tests {
         assert!(database_ready());
         assert!(lens_count() > 10);
         assert!(!lens_makers().is_empty());
-        assert!(!lens_models(&lens_makers()[0]).is_empty());
+        assert!(!lens_models(&lens_makers()[0], "").is_empty());
+        assert!(!camera_makers().is_empty());
+        assert_eq!(guess_camera_labels("Canon", "Canon EOS R").map(|c| c.3), Some("Canon RF".into()));
         let lens = find_lens("EF-M 18-55").or_else(|| profiles().first().cloned());
         let lens = lens.expect("perfil");
         assert!(!lens.dist.is_empty() || !lens.model.is_empty());
+        if lens.dist.len() >= 2 {
+            let mid = (lens.dist[0].focal + lens.dist[1].focal) * 0.5;
+            let values = profile_values(&lens, mid, 5.6, lens.crop, 1.0);
+            assert!(values[1].is_finite());
+        }
     }
 
     #[test]
@@ -594,5 +973,20 @@ mod tests {
         let ms = start.elapsed().as_millis();
         assert_eq!(out.width, 1600);
         assert!(ms < 8_000, "lens remap took {ms} ms");
+    }
+
+    #[test]
+    fn rf_body_hides_an_ef_m_only_lens() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ProjectFoxy/resources/lensfun");
+        if !dir.exists() {
+            return;
+        }
+        let mount = guess_mount("Canon", "Canon EOS R");
+        assert_eq!(mount, "Canon RF");
+        let models = lens_models("Canon", &mount);
+        assert!(models.iter().any(|m| m.contains("RF")));
+        assert!(!models.iter().any(|m| m.contains("EF-M 18-55")));
+        assert!(find_lens_for("EF-M 18-55", &mount).is_none());
+        assert!(find_lens_for("EF-M 18-55", "Canon EF-M").is_some());
     }
 }

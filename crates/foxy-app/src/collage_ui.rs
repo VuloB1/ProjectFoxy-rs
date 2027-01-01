@@ -29,10 +29,11 @@ pub struct CollageStudio {
     result: String,
     saved: Option<PathBuf>,
     opened: bool,
+    pub dirty: bool,
 }
 
 fn templates_file() -> PathBuf {
-    foxy_core::settings::config_dir().join("collage-templates.txt")
+    foxy_core::settings::config_dir().join("collage-templates.json")
 }
 
 impl Default for CollageStudio {
@@ -53,6 +54,7 @@ impl Default for CollageStudio {
             result: String::new(),
             saved: None,
             opened: false,
+            dirty: false,
         }
     }
 }
@@ -78,6 +80,11 @@ impl CollageStudio {
         self.doc = Collage::default();
         self.stale = true;
         self.opened = false;
+        self.dirty = false;
+    }
+
+    pub fn has_work(&self) -> bool {
+        self.dirty && self.doc.cells.iter().any(|c| c.content.path.is_some())
     }
 
     fn local(&self, pos: Point<GpuiPixels>) -> (f32, f32, f32, f32) {
@@ -89,16 +96,19 @@ impl CollageStudio {
     fn edit(&mut self, f: impl FnOnce(&mut Collage)) {
         f(&mut self.doc);
         self.stale = true;
+        self.dirty = true;
     }
 
     fn content(&mut self) -> &mut Content {
         self.stale = true;
+        self.dirty = true;
         let i = self.doc.selected.min(self.doc.cells.len() - 1);
         &mut self.doc.cells[i].content
     }
 
     fn style(&mut self) -> &mut Style {
         self.stale = true;
+        self.dirty = true;
         &mut self.doc.style
     }
 
@@ -146,7 +156,11 @@ impl Viewer {
         let s = &mut self.collage;
         if !s.opened {
             s.opened = true;
-            s.templates = collage::load_templates(&templates_file());
+            let file = templates_file();
+            s.templates = collage::load_templates(&file);
+            if s.templates.is_empty() {
+                s.templates = collage::load_templates(&file.with_extension("txt"));
+            }
         }
         if s.doc.cells.iter().all(|c| c.content.path.is_none()) {
             let start = self.index.min(self.folder.len());
@@ -208,6 +222,7 @@ impl Viewer {
             Drag::Divider(d) => s.doc.drag_divider(d, x / w, y / h),
         }
         s.stale = true;
+        s.dirty = true;
         true
     }
 
@@ -285,6 +300,7 @@ impl Viewer {
                     if result.ok {
                         this.collage.result = this.saved_text(&dest);
                         this.collage.saved = Some(dest);
+                        this.collage.dirty = false;
                     } else {
                         this.collage.result = result.error;
                     }

@@ -1,12 +1,12 @@
 use crate::adjust::{apply_adjust, AdjustOp};
 use crate::looks::apply_look;
 use crate::pixels::Pixels;
-use crate::resample::resize;
+use crate::resample::resize_with;
 
 #[derive(Clone, Debug)]
 pub enum Operation {
     Crop { x: f32, y: f32, w: f32, h: f32 },
-    Resize { width: u32, height: u32, nearest: bool },
+    Resize { width: u32, height: u32, nearest: bool, enhance: bool },
     Rotate { degrees: f64 },
     SharpRotate { degrees: f64 },
     Flip { horizontal: bool, vertical: bool },
@@ -106,8 +106,8 @@ impl EditStack {
         for op in &self.ops[..self.undo_position] {
             img = match op {
                 Operation::Live { .. } => continue,
-                Operation::Resize { width, height, nearest } if k < 1.0 => {
-                    resize(&img, ((*width as f64 * k).round() as u32).max(1), ((*height as f64 * k).round() as u32).max(1), *nearest)
+                Operation::Resize { width, height, nearest, enhance } if k < 1.0 => {
+                    resize_with(&img, ((*width as f64 * k).round() as u32).max(1), ((*height as f64 * k).round() as u32).max(1), *nearest, *enhance)
                 }
                 _ => apply_operation(&img, op),
             };
@@ -133,7 +133,7 @@ pub fn bake_operations(source: &Pixels, ops: &[Operation]) -> Pixels {
 pub fn apply_operation(source: &Pixels, op: &Operation) -> Pixels {
     match op {
         Operation::Crop { x, y, w, h } => source.crop_norm(*x, *y, *w, *h),
-        Operation::Resize { width, height, nearest } => resize(source, *width, *height, *nearest),
+        Operation::Resize { width, height, nearest, enhance } => resize_with(source, *width, *height, *nearest, *enhance),
         Operation::Rotate { degrees } => {
             let turn = ((*degrees % 360.0) + 360.0) % 360.0;
             if (turn - 90.0).abs() < 1e-6 {

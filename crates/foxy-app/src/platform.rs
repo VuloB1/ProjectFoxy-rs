@@ -169,6 +169,14 @@ pub fn recycle(path: &Path) -> Result<(), String> {
     recycle_windows(path)
 }
 
+pub fn goes_to_trash(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = path.ancestors().last().unwrap_or(path);
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) == 3 }
+}
+
 pub fn set_wallpaper(path: &Path) -> Result<(), String> {
     wallpaper_windows(path)
 }
@@ -253,7 +261,7 @@ fn parse_release(body: &str) -> Option<UpdateRelease> {
     Some(UpdateRelease { version, installer_url, sums_url })
 }
 
-pub fn download_setup(release: &UpdateRelease) -> Result<PathBuf, String> {
+pub fn download_setup(release: &UpdateRelease, progress: &std::sync::atomic::AtomicU32) -> Result<PathBuf, String> {
     if release.installer_url.is_empty() || release.sums_url.is_empty() {
         return Err("La versión no trae su suma de verificación, así que no se instala desde aquí.".into());
     }
@@ -262,8 +270,10 @@ pub fn download_setup(release: &UpdateRelease) -> Result<PathBuf, String> {
     let name = release.installer_url.rsplit('/').next().unwrap_or("ProjectFoxy-Setup.exe");
     let setup = dir.join(name);
     let sums = dir.join("SHA256SUMS.txt");
-    curl_download(&release.installer_url, &setup)?;
-    curl_download(&release.sums_url, &sums)?;
+    curl_download(&release.installer_url, &setup, Some(progress))?;
+    progress.store(920, std::sync::atomic::Ordering::Relaxed);
+    curl_download(&release.sums_url, &sums, None)?;
+    progress.store(1000, std::sync::atomic::Ordering::Relaxed);
     let expected = expected_sum(&std::fs::read_to_string(&sums).map_err(|e| e.to_string())?, name)
         .ok_or_else(|| "La versión no trae su suma de verificación, así que no se instala desde aquí.".to_string())?;
     let actual = file_sha256(&setup)?;
@@ -274,18 +284,39 @@ pub fn download_setup(release: &UpdateRelease) -> Result<PathBuf, String> {
     Ok(setup)
 }
 
-fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
-    let status = quiet("curl")
+fn curl_download(url: &str, dest: &Path, progress: Option<&std::sync::atomic::AtomicU32>) -> Result<(), String> {
+    let total = content_length(url);
+    let mut child = quiet("curl")
         .args(["-fsSL", "-A", "ProjectFoxy", "-o"])
         .arg(dest)
         .arg(url)
-        .status()
+        .spawn()
         .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("No se pudo descargar. Revisa tu conexión e inténtalo de nuevo.".into())
+    loop {
+        if let Some(progress) = progress
+            && let (Some(total), Ok(meta)) = (total, std::fs::metadata(dest))
+            && total > 0
+        {
+            progress.store(((meta.len().saturating_mul(900) / total).min(900)) as u32, std::sync::atomic::Ordering::Relaxed);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("No se pudo descargar. Revisa tu conexión e inténtalo de nuevo.".into()),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(120)),
+            Err(e) => return Err(e.to_string()),
+        }
     }
+}
+
+fn content_length(url: &str) -> Option<u64> {
+    let output = quiet("curl").args(["-fsSLI", "-A", "ProjectFoxy", url]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok()).flatten()
+    })
 }
 
 fn expected_sum(sums: &str, name: &str) -> Option<String> {
@@ -485,7 +516,8 @@ Write-Output $doc.PageCount
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err("No se pudo abrir el PDF.".into());
+        let encrypted = std::fs::read(path).ok().is_some_and(|b| b.windows(8).any(|w| w == b"/Encrypt"));
+        return Err(if encrypted { "El PDF está protegido con contraseña.".into() } else { "No se pudo abrir el PDF.".into() });
     }
     let mut pages: Vec<PathBuf> = std::fs::read_dir(cache)
         .map_err(|e| e.to_string())?
@@ -682,10 +714,11 @@ mod tests {
         std::fs::write(dir.join(name), "abc").unwrap();
         let release = UpdateRelease { version: "9".into(), installer_url: url(name), sums_url: url("SHA256SUMS.txt") };
         std::fs::write(dir.join("SHA256SUMS.txt"), format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {name}\n")).unwrap();
-        let got = download_setup(&release).unwrap();
+        let progress = std::sync::atomic::AtomicU32::new(0);
+        let got = download_setup(&release, &progress).unwrap();
         let _ = std::fs::remove_file(got);
         std::fs::write(dir.join(name), "tampered").unwrap();
-        assert!(download_setup(&release).is_err());
+        assert!(download_setup(&release, &progress).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

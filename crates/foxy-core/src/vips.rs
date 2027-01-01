@@ -30,6 +30,9 @@ struct VipsApi {
     get_blob: unsafe extern "C" fn(*const c_void, *const c_char, *mut *const c_void, *mut usize) -> c_int,
     unref: unsafe extern "C" fn(*mut c_void),
     g_free: unsafe extern "C" fn(*mut c_void),
+    cache_drop_all: unsafe extern "C" fn(),
+    cache_set_max: unsafe extern "C" fn(c_int),
+    cache_set_max_files: unsafe extern "C" fn(c_int),
 }
 
 static VIPS_LOCK: Mutex<()> = Mutex::new(());
@@ -60,6 +63,9 @@ fn api() -> Option<&'static VipsApi> {
                 get_blob: *vips.get(b"vips_image_get_blob").ok()?,
                 unref: *gobject.get(b"g_object_unref").ok()?,
                 g_free: *glib.get(b"g_free").ok()?,
+                cache_drop_all: *vips.get(b"vips_cache_drop_all").ok()?,
+                cache_set_max: *vips.get(b"vips_cache_set_max").ok()?,
+                cache_set_max_files: *vips.get(b"vips_cache_set_max_files").ok()?,
                 _vips: vips,
                 _glib: glib,
                 _gobject: gobject,
@@ -68,6 +74,9 @@ fn api() -> Option<&'static VipsApi> {
             if (loaded.init)(name.as_ptr()) != 0 {
                 return None;
             }
+            // The viewer already keeps the pixels it needs; the operation cache would pin files and RAM.
+            (loaded.cache_set_max)(0);
+            (loaded.cache_set_max_files)(0);
             Some(loaded)
         }
     })
@@ -76,6 +85,12 @@ fn api() -> Option<&'static VipsApi> {
 
 pub fn available() -> bool {
     api().is_some()
+}
+
+pub fn release() {
+    let Some(api) = api() else { return };
+    let Ok(_guard) = VIPS_LOCK.lock() else { return };
+    unsafe { (api.cache_drop_all)() };
 }
 
 pub fn decode_vips(path: &Path, max_side: Option<u32>) -> Result<Pixels, String> {
@@ -98,12 +113,14 @@ pub fn decode_vips(path: &Path, max_side: Option<u32>) -> Result<Pixels, String>
                 std::ptr::null::<c_void>(),
             );
             if rc != 0 || out.is_null() {
+                (api.cache_drop_all)();
                 return Err(vips_error(api));
             }
             out
         } else {
             let img = (api.new_from_file)(cpath.as_ptr(), std::ptr::null::<c_void>());
             if img.is_null() {
+                (api.cache_drop_all)();
                 return Err(vips_error(api));
             }
             img
@@ -111,6 +128,7 @@ pub fn decode_vips(path: &Path, max_side: Option<u32>) -> Result<Pixels, String>
 
         if (api.interpretation)(image) == VIPS_INTERPRETATION_CMYK {
             (api.unref)(image);
+            (api.cache_drop_all)();
             return Err("CMYK".into());
         }
 
@@ -125,9 +143,27 @@ pub fn decode_vips(path: &Path, max_side: Option<u32>) -> Result<Pixels, String>
             }
         }
 
-        image = ensure_srgb(api, image)?;
-        image = ensure_rgba(api, image)?;
-        image = cast_uchar(api, image)?;
+        image = match ensure_srgb(api, image) {
+            Ok(image) => image,
+            Err(err) => {
+                (api.cache_drop_all)();
+                return Err(err);
+            }
+        };
+        image = match ensure_rgba(api, image) {
+            Ok(image) => image,
+            Err(err) => {
+                (api.cache_drop_all)();
+                return Err(err);
+            }
+        };
+        image = match cast_uchar(api, image) {
+            Ok(image) => image,
+            Err(err) => {
+                (api.cache_drop_all)();
+                return Err(err);
+            }
+        };
 
         let w = (api.width)(image) as u32;
         let h = (api.height)(image) as u32;
@@ -136,19 +172,48 @@ pub fn decode_vips(path: &Path, max_side: Option<u32>) -> Result<Pixels, String>
         let data = (api.write_to_memory)(image, &mut size);
         (api.unref)(image);
         if data.is_null() || w == 0 || h == 0 {
+            (api.cache_drop_all)();
             return Err(vips_error(api));
         }
         let expected = w as usize * h as usize * bands.max(1) as usize;
         if size < expected || bands != 4 {
             (api.g_free)(data);
+            (api.cache_drop_all)();
             return Err(format!("libvips: búfer inesperado ({size} bytes, {bands} bandas)"));
         }
         let slice = std::slice::from_raw_parts(data as *const u8, w as usize * h as usize * 4);
         let mut pixels = Pixels::new(w, h, slice.to_vec());
         (api.g_free)(data);
+        (api.cache_drop_all)();
         drop(_guard);
         crate::color::icc_to_srgb(&mut pixels, &icc);
         Ok(pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn decode_leaves_the_file_free() {
+        if !available() {
+            return;
+        }
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/format_sample.jpg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.jpg");
+        std::fs::copy(&src, &path).unwrap();
+        let pixels = decode_vips(&path, None).unwrap();
+        assert!(pixels.width > 0 && pixels.height > 0);
+        release();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }
 

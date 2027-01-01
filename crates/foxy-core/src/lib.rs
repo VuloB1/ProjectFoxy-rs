@@ -6,6 +6,7 @@ pub mod collage;
 pub mod comic;
 pub mod compose;
 pub mod decode;
+mod denoise;
 pub mod edit;
 pub mod effects;
 pub mod festive;

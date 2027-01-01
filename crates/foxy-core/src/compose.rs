@@ -31,11 +31,12 @@ pub struct FrameStyle {
     pub color: u32,
     pub band: u32,
     pub outline: bool,
+    pub outline_color: u32,
 }
 
 impl Default for FrameStyle {
     fn default() -> Self {
-        Self { effect: "", preset: None, mix: 1.0, text: String::new(), caption: None, font: 2, x: 0.5, y: 0.88, size: 9.0, bold: true, color: 0xffffff, band: 0xffffff, outline: true }
+        Self { effect: "", preset: None, mix: 1.0, text: String::new(), caption: None, font: 2, x: 0.5, y: 0.88, size: 9.0, bold: true, color: 0xffffff, band: 0xffffff, outline: true, outline_color: 0 }
     }
 }
 
@@ -253,7 +254,7 @@ fn with_text(img: &mut Pixels, style: &FrameStyle) {
     let th = (px as f64 * 1.25) as i32;
     let x = ((style.x * w) as i32 - tw / 2).clamp(0, (img.width as i32 - tw).max(0));
     let y = ((style.y * h) as i32 - th / 2).clamp(0, (img.height as i32 - th).max(0));
-    let outline = style.outline.then(|| ([0, 0, 0], ((px as f64 * 0.07).round() as i32).max(1)));
+    let outline = style.outline.then(|| (rgb(style.outline_color), ((px as f64 * 0.07).round() as i32).max(1)));
     draw_text(img, text, x, y, px, family, style.bold, rgb(style.color), outline);
 }
 

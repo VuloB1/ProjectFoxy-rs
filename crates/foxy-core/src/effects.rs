@@ -9,6 +9,7 @@ pub struct EffectParam {
     pub def: f64,
     pub depends_on: Option<usize>,
     pub depends_mask: u32,
+    pub hint: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -27,7 +28,13 @@ fn p(label: &'static str, min: f64, max: f64, def: f64) -> EffectParam {
         def,
         depends_on: None,
         depends_mask: 0,
+        hint: "",
     }
+}
+
+fn hint(mut param: EffectParam, text: &'static str) -> EffectParam {
+    param.hint = text;
+    param
 }
 
 fn when(mut param: EffectParam, on: usize, values: &[u32]) -> EffectParam {
@@ -147,7 +154,7 @@ pub fn all_effects() -> Vec<EffectSpec> {
         EffectSpec { id: "crystallize", name: "Cristalizar", group: "style", params: vec![p("Tamaño", 0.0, 100.0, 40.0)] },
         EffectSpec { id: "negative", name: "Negativo", group: "style", params: vec![] },
         EffectSpec { id: "fisheye", name: "Ojo de pez", group: "distort", params: vec![p("Cantidad", -100.0, 100.0, 40.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
-        EffectSpec { id: "swirl", name: "Remolino", group: "distort", params: vec![p("Ángulo", -720.0, 720.0, 180.0), p("Radio", 10.0, 100.0, 70.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
+        EffectSpec { id: "swirl", name: "Remolino", group: "distort", params: vec![p("Ángulo", -720.0, 720.0, 180.0), p("Radio", 10.0, 100.0, 70.0)] },
         EffectSpec { id: "wave", name: "Onda", group: "distort", params: vec![p("Amplitud", 0.0, 100.0, 40.0), p("Longitud", 5.0, 100.0, 30.0), p("Dirección", 0.0, 90.0, 0.0)] },
         EffectSpec { id: "frosted", name: "Vidrio", group: "distort", params: vec![p("Cantidad", 0.0, 100.0, 55.0)] },
         EffectSpec { id: "vignette", name: "Viñeta", group: "finish", params: vec![p("Cantidad", -100.0, 100.0, 50.0), p("Tamaño", 0.0, 100.0, 50.0), p("Suavidad", 0.0, 100.0, 50.0), p("Redondez", -100.0, 100.0, 0.0), p("Centro X", -100.0, 100.0, 0.0), p("Centro Y", -100.0, 100.0, 0.0)] },
@@ -175,7 +182,7 @@ pub fn all_effects() -> Vec<EffectSpec> {
         EffectSpec { id: "stretch", name: "Estirar", group: "distort", params: vec![p("Guía izquierda", 0.0, 100.0, 35.0), p("Guía derecha", 0.0, 100.0, 65.0), p("Guía superior", 0.0, 100.0, 35.0), p("Guía inferior", 0.0, 100.0, 65.0), p("Horizontal", 10.0, 300.0, 150.0), p("Vertical", 10.0, 300.0, 100.0), p("Transición", 0.0, 100.0, 0.0), p("Mantener el tamaño", 0.0, 1.0, 0.0)] },
         EffectSpec { id: "perspective", name: "Perspectiva", group: "distort", params: vec![p("Vertical", -100.0, 100.0, 35.0), p("Horizontal", -100.0, 100.0, 0.0), p("Recortar bordes", 0.0, 1.0, 0.0), p("Fondo", 0.0, 1.0, 0.0), when(p("Color de fondo", 0.0, 16777215.0, 16777215.0), 3, &[1])] },
         EffectSpec { id: "lens", name: "Corrección de lente", group: "distort", params: vec![p("Fuerza", 0.0, 100.0, 100.0)] },
-        EffectSpec { id: "frame", name: "Marco", group: "distort", params: vec![p("Forma", 0.0, 7.0, 0.0), p("Esquinas", 0.0, 3.0, 0.0), p("Redondez", 0.0, 100.0, 14.0), p("Esquinas activas", 0.0, 15.0, 15.0), p("Contorno", 0.0, 40.0, 3.0), p("Color del contorno", 0.0, 16777215.0, 16777215.0), p("Opacidad del contorno", 0.0, 100.0, 100.0), p("Contorno hacia adentro", 0.0, 1.0, 0.0), p("Margen", 0.0, 50.0, 0.0), p("Mantener el tamaño", 0.0, 1.0, 0.0), p("Sombra", 0.0, 100.0, 35.0), p("Color de la sombra", 0.0, 16777215.0, 0.0), p("Distancia de la sombra", 0.0, 20.0, 3.0), p("Desenfoque de la sombra", 0.0, 30.0, 4.0), p("Ángulo de la sombra", -180.0, 180.0, 45.0), p("Fondo", 0.0, 3.0, 2.0), when(p("Color de fondo", 0.0, 16777215.0, 16777215.0), 15, &[0, 1]), when(p("Segundo color", 0.0, 16777215.0, 7895162.0), 15, &[1]), when(p("Ángulo del degradado", -180.0, 180.0, 90.0), 15, &[1]), when(p("Opacidad del fondo", 0.0, 100.0, 100.0), 15, &[0, 1]), when(p("Desenfoque del fondo", 0.0, 30.0, 6.0), 15, &[3])] },
+        EffectSpec { id: "frame", name: "Marco", group: "distort", params: vec![p("Forma", 0.0, 7.0, 0.0), p("Esquinas", 0.0, 3.0, 0.0), hint(p("Redondez", 0.0, 100.0, 14.0), "100 % llega hasta donde dejan los lados vecinos (un cuadrado pasa a círculo)"), p("Esquinas activas", 0.0, 15.0, 15.0), hint(p("Contorno", 0.0, 40.0, 3.0), "Ancho del contorno, en % del lado corto"), p("Color del contorno", 0.0, 16777215.0, 16777215.0), p("Opacidad del contorno", 0.0, 100.0, 100.0), hint(p("Contorno hacia adentro", 0.0, 1.0, 0.0), "Lo dibuja sobre la foto en vez de agrandar la imagen"), hint(p("Margen", 0.0, 50.0, 0.0), "Espacio de fondo alrededor, en % del lado corto"), hint(p("Mantener el tamaño", 0.0, 1.0, 0.0), "Achica la foto para que todo entre en el tamaño de origen"), p("Sombra", 0.0, 100.0, 35.0), p("Color de la sombra", 0.0, 16777215.0, 0.0), p("Distancia de la sombra", 0.0, 20.0, 3.0), p("Desenfoque de la sombra", 0.0, 30.0, 4.0), p("Ángulo de la sombra", -180.0, 180.0, 45.0), p("Fondo", 0.0, 3.0, 2.0), when(p("Color de fondo", 0.0, 16777215.0, 16777215.0), 15, &[0, 1]), when(p("Segundo color", 0.0, 16777215.0, 7895162.0), 15, &[1]), when(p("Ángulo del degradado", -180.0, 180.0, 90.0), 15, &[1]), when(p("Opacidad del fondo", 0.0, 100.0, 100.0), 15, &[0, 1]), when(p("Desenfoque del fondo", 0.0, 30.0, 6.0), 15, &[3])] },
         EffectSpec { id: "caption", name: "Leyenda", group: "finish", params: vec![p("Posición", 0.0, 3.0, 0.0), p("Tamaño del texto", 1.0, 30.0, 7.0), p("Margen", 0.0, 15.0, 3.0), p("Alineación", 0.0, 2.0, 0.0), p("Letra", 0.0, 6.0, 0.0), p("Negrita", 0.0, 1.0, 1.0), p("Color del texto", 0.0, 16777215.0, 0.0), when(p("Color de la franja", 0.0, 16777215.0, 16777215.0), 0, &[0, 1]), p("Contorno", 0.0, 1.0, 0.0), when(p("Color del contorno", 0.0, 16777215.0, 0.0), 8, &[1]), when(p("Grosor del contorno", 2.0, 30.0, 8.0), 8, &[1])] },
     ]
 }
@@ -415,10 +422,10 @@ pub fn apply_effect_text(source: &Pixels, id: &str, values: &[f64], mix: f64, te
         "median" => median(source, v(0, 1.0) as i32),
         "edges" => edges(source, v(0, 50.0) / 100.0, v(1, 0.0) >= 0.5),
         "emboss" => emboss(source, v(0, 50.0) / 100.0, v(1, 135.0), v(2, 0.0) / 100.0),
-        "denoise" => denoise(source, v(0, 50.0) / 100.0, v(1, 60.0) / 100.0),
+        "denoise" => crate::denoise::denoise_color(source, v(0, 50.0), v(1, 60.0)),
         "zoom" => zoom_blur(source, v(0, 60.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0) / 100.0),
         "spin" => spin_blur(source, v(0, 60.0) / 100.0, v(1, 0.0) / 100.0, v(2, 0.0) / 100.0),
-        "swirl" => crate::fx_match::swirl(source, v(0, 180.0), v(1, 70.0) / 100.0, v(2, 0.0), v(3, 0.0)),
+        "swirl" => crate::fx_match::swirl(source, v(0, 180.0), v(1, 70.0) / 100.0, 0.0, 0.0),
         "wave" => wave(source, v(0, 40.0) / 100.0, v(1, 30.0), v(2, 0.0)),
         "frosted" => crate::fx_match::frosted(source, v(0, 55.0) / 100.0, long),
         "crystallize" => crate::fx_match::crystallize(source, v(0, 40.0), long),
@@ -630,26 +637,6 @@ fn fisheye(src: &Pixels, amount: f64, cx_off: f64, cy_off: f64) -> Pixels {
             let p = src.pixel(sx, sy);
             let o = x as usize * 4;
             row[o..o + 4].copy_from_slice(&p);
-        }
-    });
-    out
-}
-
-fn denoise(src: &Pixels, luma_amt: f64, color_amt: f64) -> Pixels {
-    let radius = (luma_amt * 2.0) as i32 + 1;
-    let cleaned = median(src, radius);
-    if color_amt >= 0.55 {
-        return cleaned;
-    }
-    let mut out = src.clone();
-    out.par_pixels(|i, px| {
-        let y0 = luma(src.rgba[i] as f64, src.rgba[i + 1] as f64, src.rgba[i + 2] as f64);
-        let y1 = luma(cleaned.rgba[i] as f64, cleaned.rgba[i + 1] as f64, cleaned.rgba[i + 2] as f64);
-        let dy = (y1 - y0) * luma_amt.max(0.2);
-        for c in 0..3 {
-            let chroma = src.rgba[i + c] as f64 - y0;
-            let mixed = chroma * (1.0 - color_amt) + (cleaned.rgba[i + c] as f64 - y1) * color_amt;
-            px[c] = (y0 + dy + mixed).clamp(0.0, 255.0) as u8;
         }
     });
     out

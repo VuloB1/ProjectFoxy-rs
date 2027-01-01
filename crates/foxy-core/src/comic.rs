@@ -6,6 +6,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
+fn zip_error(err: impl std::fmt::Display) -> String {
+    let text = err.to_string();
+    if text.to_ascii_lowercase().contains("password") || text.to_ascii_lowercase().contains("encrypt") {
+        "El archivo ZIP está protegido con contraseña.".into()
+    } else {
+        text
+    }
+}
+
 pub struct ComicBook {
     pub title: String,
     pages: Vec<PathBuf>,
@@ -42,10 +51,10 @@ impl ComicBook {
             return Self::open(folder, cache_dir);
         }
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut zip = ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut zip = ZipArchive::new(file).map_err(zip_error)?;
         let mut names = Vec::new();
         for i in 0..zip.len() {
-            let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let entry = zip.by_index(i).map_err(zip_error)?;
             if entry.is_dir() {
                 continue;
             }
@@ -65,9 +74,9 @@ impl ComicBook {
         }
         let mut pages = Vec::new();
         for (i, name) in names {
-            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let mut entry = zip.by_index(i).map_err(zip_error)?;
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            entry.read_to_end(&mut bytes).map_err(zip_error)?;
             // pages of different folders inside the archive often share a file name
             let dest = cache_dir.join(format!("{i:05}_{}", Path::new(&name).file_name().unwrap_or_default().to_string_lossy()));
             fs::write(&dest, bytes).map_err(|e| e.to_string())?;

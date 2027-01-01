@@ -41,6 +41,7 @@ pub struct Updater {
     stage: Stage,
     release: Option<UpdateRelease>,
     banner: bool,
+    progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 fn now_secs() -> u64 {
@@ -222,8 +223,26 @@ impl Viewer {
             return;
         }
         self.updater.stage = Stage::Downloading;
+        self.updater.progress.store(0, Ordering::Relaxed);
+        let progress = self.updater.progress.clone();
+        let tick = progress.clone();
         cx.spawn(async move |this, cx| {
-            let got = cx.background_executor().spawn(async move { platform::download_setup(&release) }).await;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let stop = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        !matches!(this.updater.stage, Stage::Downloading)
+                    })
+                    .unwrap_or(true);
+                if stop || tick.load(Ordering::Relaxed) >= 1000 {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let got = cx.background_executor().spawn(async move { platform::download_setup(&release, &progress) }).await;
             this.update(cx, |this, cx| {
                 this.updater.stage = match got {
                     Ok(p) => Stage::Ready(p),
@@ -294,6 +313,10 @@ impl Viewer {
                         .child(div().flex_1().min_w(px(0.0)).child(div().font_weight(FontWeight::SEMIBOLD).child(self.update_title())).child(self.note(hint)))
                         .when(!busy, |el| el.child(self.tool(cx, "up-x", "close", "Cerrar", false, |this, _| this.updater.banner = false))),
                 )
+                .when(busy, |el| {
+                    let p = u.progress.load(Ordering::Relaxed).min(1000) as f32 / 1000.0;
+                    el.child(div().h(px(4.0)).w_full().bg(rgb(self.theme.border)).child(div().h_full().w(relative(p)).bg(rgb(self.theme.accent))))
+                })
                 .when(!busy, |el| el.child(actions))
                 .into_any_element(),
         )

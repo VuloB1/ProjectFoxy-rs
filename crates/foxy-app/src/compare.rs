@@ -18,6 +18,10 @@ const FIT: View = View { zoom: 1.0, cx: 0.5, cy: 0.5 };
 struct Pane {
     path: Option<PathBuf>,
     image: Option<Arc<RenderImage>>,
+    pixels: Option<Arc<foxy_core::Pixels>>,
+    sharp: Option<Arc<RenderImage>>,
+    sharp_size: (u32, u32),
+    sharp_job: (u32, u32),
     src: (u32, u32),
     have: u32,
     wanted: u32,
@@ -160,7 +164,7 @@ impl Compare {
     fn push(&mut self, path: Option<PathBuf>) {
         if self.panes.len() < MAX_PANES {
             let view = if self.linked { self.last } else { FIT };
-            self.panes.push(Pane { path, image: None, src: (0, 0), have: 0, wanted: 0, failed: false, view });
+            self.panes.push(Pane { path, image: None, pixels: None, sharp: None, sharp_size: (0, 0), sharp_job: (0, 0), src: (0, 0), have: 0, wanted: 0, failed: false, view });
         }
     }
 
@@ -191,7 +195,7 @@ impl Viewer {
     }
 
     pub fn close_compare(&mut self) {
-        self.retired.extend(self.compare.panes.drain(..).filter_map(|p| p.image));
+        self.retired.extend(self.compare.panes.drain(..).flat_map(|p| p.image.into_iter().chain(p.sharp)));
         self.compare.active = 0;
         self.compare.drag = None;
         self.compare.hint = true;
@@ -229,14 +233,18 @@ impl Viewer {
                     .spawn(async move {
                         let doc = decode_path(&file, Some(side)).ok()?;
                         let px = doc.pixels.resized_max(side);
-                        Some((rgba_to_render(&px), (doc.source_width, doc.source_height), px.width.max(px.height)))
+                        Some((rgba_to_render(&px), Arc::new(px.clone()), (doc.source_width, doc.source_height), px.width.max(px.height)))
                     })
                     .await;
                 this.update(cx, |this, cx| {
                     for p in this.compare.panes.iter_mut().filter(|p| p.path.as_ref() == Some(&path) && p.wanted == side) {
                         match &loaded {
-                            Some((image, src, have)) => {
+                            Some((image, pixels, src, have)) => {
                                 this.retired.extend(p.image.replace(image.clone()));
+                                this.retired.extend(p.sharp.take());
+                                p.pixels = Some(pixels.clone());
+                                p.sharp_size = (0, 0);
+                                p.sharp_job = (0, 0);
                                 p.src = *src;
                                 p.have = *have;
                             }
@@ -249,6 +257,50 @@ impl Viewer {
             })
             .detach();
         }
+    }
+
+    pub fn prepare_compare(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::Compare {
+            return;
+        }
+        let (_, _, w, h) = self.canvas_box();
+        let areas = self.compare.areas(w, h);
+        let pixel = self.pixel_mode;
+        let mut drop = Vec::new();
+        for (i, (pane, area)) in self.compare.panes.iter_mut().zip(areas).enumerate() {
+            let Some(pixels) = pane.pixels.clone() else { continue };
+            let (fw, fh) = fit_size(pane.aspect(), area.2, area.3);
+            let (sw, sh) = (fw * pane.view.zoom, fh * pane.view.zoom);
+            let scale = (sw / pixels.width.max(1) as f32).max(sh / pixels.height.max(1) as f32);
+            if !pixel && scale < 2.0 {
+                if let Some(old) = pane.sharp.take() {
+                    drop.push(old);
+                    pane.sharp_size = (0, 0);
+                    pane.sharp_job = (0, 0);
+                }
+                continue;
+            }
+            let cap = (4096.0 / sw.max(sh)).min(1.0);
+            let size = ((sw * cap).round().max(1.0) as u32, (sh * cap).round().max(1.0) as u32);
+            if pane.sharp.is_some() && pane.sharp_size == size || pane.sharp_job == size {
+                continue;
+            }
+            pane.sharp_job = size;
+            let path = pane.path.clone();
+            cx.spawn(async move |this, cx| {
+                let image = cx.background_executor().spawn(async move { rgba_to_render(&foxy_core::resample::resize(&pixels, size.0, size.1, true)) }).await;
+                this.update(cx, |this, cx| {
+                    if let Some(p) = this.compare.panes.get_mut(i).filter(|p| p.path == path && p.sharp_job == size) {
+                        this.retired.extend(p.sharp.replace(image));
+                        p.sharp_size = size;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.retired.extend(drop);
     }
 
     fn compare_area(&self, i: usize) -> Option<Area> {
@@ -320,6 +372,12 @@ impl Viewer {
                     }
                     cx.notify();
                 }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.compare.active = i;
+                    let (mx, my) = xy(e.position);
+                    this.compare.drag = Some((i, mx, my));
+                    cx.notify();
+                }))
                 .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                     let (Some(area), Some(pane)) = (this.compare_area(i), this.compare.panes.get(i)) else { return };
                     let (mx, my) = xy(e.position);
@@ -331,7 +389,7 @@ impl Viewer {
                     }
                     cx.notify();
                 }));
-            if let Some(image) = &pane.image {
+            if let Some(image) = pane.sharp.as_ref().or(pane.image.as_ref()) {
                 let ix = pw / 2.0 - clamp_center(v.cx, sw, pw) * sw;
                 let iy = ph / 2.0 - clamp_center(v.cy, sh, ph) * sh;
                 el = el.child(img(image.clone()).absolute().left(px(ix)).top(px(iy)).w(px(sw)).h(px(sh)).object_fit(gpui::ObjectFit::Fill));
@@ -430,7 +488,10 @@ impl Viewer {
             self.dock_sep(),
             dim(self.tool(cx, "cmp-less", "minus", "Una imagen menos", false, |this, _| {
                 if this.compare.panes.len() > 1 {
-                    let old = this.compare.panes.pop().and_then(|p| p.image);
+                    let old = this.compare.panes.pop().and_then(|p| {
+                        this.retired.extend(p.sharp);
+                        p.image
+                    });
                     this.retire(old);
                     this.compare.active = this.compare.active.min(this.compare.panes.len() - 1);
                 }

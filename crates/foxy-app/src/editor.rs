@@ -4,6 +4,7 @@ use foxy_core::Pixels;
 use foxy_core::edit::{apply_operation, render_live};
 use foxy_core::effects::{EffectSpec, apply_preset, display_order, find_effect, presets};
 use foxy_core::lens::LensProfile;
+use foxy_core::meta::exif_number;
 use gpui::{Div, FontWeight};
 
 pub const PANEL_W: f32 = 330.0;
@@ -40,6 +41,9 @@ pub struct Editor {
     lens_ready: bool,
     pub lens_filter: String,
     focal: f64,
+    aperture: f64,
+    crop: f64,
+    mount: String,
     lens_off: [bool; 3],
 }
 
@@ -205,7 +209,7 @@ impl Viewer {
         let op = self.pending_op();
         let (look, amount, adjust) = self.stack.live();
         let epoch = self.editor.epoch;
-        let shrink = self.slider_drag.is_some() && op.is_some() && base.width.max(base.height) > 900;
+        let shrink = self.slider_drag.is_some() && op.is_some() && self.effect_id != "denoise" && base.width.max(base.height) > 900;
         self.editor.busy = true;
         self.editor.stale = shrink;
         cx.spawn(async move |this, cx| {
@@ -354,12 +358,26 @@ impl Viewer {
                 self.lens_strength = 100.0;
                 self.lens_autoscale = true;
                 self.lens_maker.clear();
+                self.camera_model.clear();
                 self.lens_mode = "profile".into();
                 let meta = self.document.as_ref().map(|d| d.metadata.clone()).unwrap_or_default();
                 let focal = focal_mm(&meta.focal);
                 self.editor.focal = if focal > 0.0 { focal } else { 35.0 };
+                let aperture = exif_number(&meta.fnumber);
+                self.editor.aperture = if aperture > 0.0 { aperture } else { 5.6 };
+                if let Some((maker, model, crop, mount)) = guess_camera_labels(&meta.make, &meta.model) {
+                    self.lens_maker = maker;
+                    self.camera_model = model;
+                    self.editor.crop = crop;
+                    self.editor.mount = mount;
+                    self.editor.lens_guessed = true;
+                } else {
+                    self.editor.crop = 0.0;
+                    self.editor.mount.clear();
+                }
+                let mount = self.editor.mount.clone();
                 cx.spawn(async move |this, cx| {
-                    let found = cx.background_executor().spawn(async move { (foxy_core::lens::database_ready(), find_lens(&meta.lens)) }).await;
+                    let found = cx.background_executor().spawn(async move { (foxy_core::lens::database_ready(), find_lens_for(&meta.lens, &mount)) }).await;
                     this.update(cx, |this, cx| {
                         this.editor.lens_ready = found.0;
                         if this.edit_tab == 5 {
@@ -367,7 +385,6 @@ impl Viewer {
                                 this.lens_mode = "manual".into();
                             }
                             if let Some(l) = found.1 {
-                                this.lens_maker = l.maker.clone();
                                 this.pick_lens(l);
                                 this.editor.lens_guessed = true;
                             }
@@ -401,7 +418,7 @@ impl Viewer {
         if apply {
             match self.edit_tab {
                 0 => self.settle_crop(),
-                1 => self.stack.push(Operation::Resize { width: self.resize_w.max(1), height: self.resize_h.max(1), nearest: self.sharp_edit() }),
+                1 => self.stack.push(Operation::Resize { width: self.resize_w.max(1), height: self.resize_h.max(1), nearest: self.sharp_edit(), enhance: self.resize_enhance && !self.sharp_edit() }),
                 _ => {}
             }
             if let Some(op) = self.pending_op() {
@@ -787,6 +804,8 @@ impl Viewer {
             );
         if self.sharp_edit() {
             col = col.child(self.note(self.t("Modo pixel: se redimensiona sin suavizar (vecino más cercano), así los píxeles no se mezclan.")));
+        } else {
+            col = col.child(self.check(cx, "r-enhance", "Mejorar nitidez al ampliar", self.resize_enhance, |this, _| this.resize_enhance = !this.resize_enhance));
         }
         div().child(scroller("resize-body").child(col))
     }
@@ -1007,6 +1026,7 @@ impl Viewer {
         }
         let (min, max) = (p.min, p.max);
         let row = self.param_slider(cx, ("fxs", i), p.label, signed(v, min, suffix(spec.id, p.label)), v, (min, max, p.def), (false, None), move |this, v| this.set_effect(i, v.round()));
+        let row = if p.hint.is_empty() { row } else { div().child(row.id(("fxh", i)).tooltip(tip(self.theme, self.t(p.hint)))) };
         if p.label == "Semilla" {
             let dice = self
                 .chip(cx, "fx-dice", "Aleatoria", false, move |this, _| {
@@ -1101,7 +1121,7 @@ impl Viewer {
             if v {
                 l.vig.clear();
             }
-            profile_values(&l, self.editor.focal, self.lens_strength / 100.0)
+            profile_values(&l, self.editor.focal, self.editor.aperture, if self.editor.crop > 0.0 { self.editor.crop } else { l.crop }, self.lens_strength / 100.0)
         } else {
             self.effect_id.clear();
             self.preview_effect();
@@ -1157,22 +1177,56 @@ impl Viewer {
         if !e.lens_ready {
             return div().child(col.child(self.note(self.t("Cargando la base de cámaras y objetivos…"))));
         }
-        let mut makers = vec![self.t("Todos")];
-        makers.extend(lens_makers());
-        let at = makers.iter().position(|m| *m == self.lens_maker).unwrap_or(0);
-        let names: Vec<&str> = makers.iter().map(String::as_str).collect();
-        col = col.child(self.caption("Marca…")).child(self.combo(cx, "ln-maker", &names, at, {
+        let makers = camera_makers();
+        let maker_at = makers.iter().position(|m| *m == self.lens_maker);
+        let mut maker_names: Vec<String> = makers.clone();
+        if maker_at.is_none() {
+            maker_names.insert(0, self.t("Marca…"));
+        }
+        let names: Vec<&str> = maker_names.iter().map(String::as_str).collect();
+        col = col.child(self.caption("Cámara")).child(self.combo(cx, "ln-maker", &names, maker_at.map(|i| i + usize::from(maker_names.len() > makers.len())).unwrap_or(0), {
             let makers = makers.clone();
-            move |this, i| this.lens_maker = if i == 0 { String::new() } else { makers[i].clone() }
+            let placeholder = maker_at.is_none();
+            move |this, i| {
+                if placeholder && i == 0 {
+                    return;
+                }
+                this.lens_maker = makers[i - usize::from(placeholder)].clone();
+                this.camera_model.clear();
+                this.editor.mount.clear();
+                this.editor.lens_guessed = false;
+                this.preview_lens();
+            }
         }));
+        if !self.lens_maker.is_empty() {
+            let models = camera_models(&self.lens_maker);
+            let model_at = models.iter().position(|m| *m == self.camera_model);
+            let mut model_names = models.clone();
+            if model_at.is_none() {
+                model_names.insert(0, self.t("Modelo…"));
+            }
+            let names: Vec<&str> = model_names.iter().map(String::as_str).collect();
+            col = col.child(self.combo(cx, "ln-camera", &names, model_at.map(|i| i + usize::from(model_names.len() > models.len())).unwrap_or(0), {
+                let models = models.clone();
+                let placeholder = model_at.is_none();
+                move |this, i| {
+                    if placeholder && i == 0 {
+                        return;
+                    }
+                    this.camera_model = models[i - usize::from(placeholder)].clone();
+                    this.editor.lens_guessed = false;
+                    if let Some((crop, mount)) = camera_info(&this.lens_maker, &this.camera_model) {
+                        this.editor.crop = crop;
+                        this.editor.mount = mount;
+                    }
+                    this.preview_lens();
+                }
+            }));
+        }
         if e.lens_guessed {
             col = col.child(self.note(self.t("Cámara y objetivo reconocidos por los datos de la foto.")));
         }
-        let words: Vec<String> = e.lens_filter.to_lowercase().split_whitespace().map(String::from).collect();
-        let mut models: Vec<String> = lens_models(&self.lens_maker).into_iter().filter(|m| {
-            let m = m.to_lowercase();
-            words.iter().all(|w| m.contains(w.as_str()))
-        }).take(150).collect();
+        let mut models: Vec<String> = lens_models_matching("", &e.mount, &e.lens_filter).into_iter().take(400).collect();
         let none = models.is_empty();
         let chosen = e.lens.as_ref().map(|l| l.model.clone());
         match &chosen {
@@ -1186,7 +1240,7 @@ impl Viewer {
             let models = models.clone();
             move |this, i| {
                 if (i > 0 || chosen.is_some())
-                    && let Some(l) = find_lens(&models[i])
+                    && let Some(l) = find_lens_for(&models[i], &this.editor.mount)
                 {
                     this.pick_lens(l);
                     this.preview_lens();
@@ -1200,13 +1254,23 @@ impl Viewer {
             let has = [!l.dist.is_empty(), !l.tca.is_empty(), !l.vig.is_empty()];
             let mark = |b: bool| if b { "✓" } else { "✗" };
             col = col.child(self.note(self.t("Perfil: distorsión %1 · aberración %2 · viñeta %3").replace("%1", mark(has[0])).replace("%2", mark(has[1])).replace("%3", mark(has[2]))));
+            if calibrated_on_other_sensor(l, if e.crop > 0.0 { e.crop } else { l.crop }) {
+                col = col.child(self.note(self.t("La distorsión de esta lente está calibrada en un sensor de otro tamaño.")));
+            }
             let (lo, hi) = self.focal_range();
+            if !l.kind.is_empty() && l.kind != "rectilinear" {
+                col = col.child(self.note(self.t("Objetivo de tipo %1: solo se corrige la forma, no se cambia la proyección.").replace("%1", &l.kind)));
+            }
             if lo < hi {
                 col = col.child(self.slider(cx, "ln-focal", "Distancia focal", format!("{:.0} mm", e.focal), e.focal, lo, hi, |this, v| {
                     this.editor.focal = v.round();
                     this.preview_lens();
                 }));
             }
+            col = col.child(self.slider(cx, "ln-aperture", "Apertura", format!("f/{:.1}", e.aperture), e.aperture, 1.0, 32.0, |this, v| {
+                this.editor.aperture = (v * 10.0).round() / 10.0;
+                this.preview_lens();
+            }));
             for (i, label) in ["Corregir la distorsión", "Quitar las franjas de color", "Corregir las esquinas oscuras"].into_iter().enumerate() {
                 if has[i] {
                     col = col.child(self.check(cx, ("ln-use", i), label, !e.lens_off[i], move |this, _| {

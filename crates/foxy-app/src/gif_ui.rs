@@ -285,6 +285,9 @@ pub struct GifStudio {
     result: String,
     saved: Option<PathBuf>,
     trash: Vec<Arc<RenderImage>>,
+    pub dirty: bool,
+    estimate_at: Option<Instant>,
+    estimate_armed: bool,
 }
 
 impl Default for GifStudio {
@@ -317,6 +320,9 @@ impl Default for GifStudio {
             result: String::new(),
             saved: None,
             trash: Vec::new(),
+            dirty: false,
+            estimate_at: None,
+            estimate_armed: false,
         }
     }
 }
@@ -332,9 +338,16 @@ impl GifStudio {
         *self = Self::default();
     }
 
+    pub fn has_work(&self) -> bool {
+        self.dirty && !self.entries.is_empty()
+    }
+
     fn touch(&mut self) {
         self.stale = true;
         self.estimate = None;
+        self.dirty = !self.entries.is_empty();
+        self.estimate_at = Some(Instant::now());
+        self.estimate_armed = false;
     }
 
     fn edit(&mut self) -> &mut Settings {
@@ -343,7 +356,7 @@ impl GifStudio {
     }
 
     fn enc(&mut self) -> &mut EncodeOptions {
-        self.estimate = None;
+        self.touch();
         &mut self.enc
     }
 
@@ -565,6 +578,27 @@ impl Viewer {
             })
             .detach();
         }
+        if let Some(at) = self.gif.estimate_at {
+            let wait = Duration::from_millis(900);
+            if at.elapsed() >= wait {
+                if !self.gif.estimating && self.gif.estimate.is_none() && (1..=120).contains(&self.gif.make_plan().len()) {
+                    self.gif.estimate_at = None;
+                    self.estimate_gif(cx);
+                }
+            } else if !self.gif.estimate_armed {
+                self.gif.estimate_armed = true;
+                let left = wait - at.elapsed();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(left).await;
+                    this.update(cx, |this, cx| {
+                        this.gif.estimate_armed = false;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
         let g = &mut self.gif;
         if g.playing && !g.ticking && g.plan.len() > 1 && g.crop.is_none() && g.video.is_none() {
             g.ticking = true;
@@ -737,6 +771,7 @@ impl Viewer {
                         Ok(()) => {
                             g.result = saved;
                             g.saved = Some(dest);
+                            g.dirty = false;
                         }
                         Err(_) if cancel.load(Ordering::Relaxed) => {}
                         Err(e) => this.gif.result = this.t(&e),
@@ -1312,6 +1347,9 @@ impl Viewer {
             sec = sec.child(self.swatches(cx, "g-tcolor", "Color", st.color, |this, c| this.gif.edit().style.color = c));
             if free {
                 sec = sec.child(chips().gap_4().child(self.gif_check(cx, "g-bold", "Negrita", |s| &mut s.style.bold)).child(self.gif_check(cx, "g-outline", "Contorno", |s| &mut s.style.outline)));
+                if st.outline {
+                    sec = sec.child(self.swatches(cx, "g-ocolor", "Color del contorno", st.outline_color, |this, c| this.gif.edit().style.outline_color = c));
+                }
             }
         }
         if !st.effect.is_empty() || !st.text.is_empty() || st.caption.is_some() {
